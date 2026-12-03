@@ -1,10 +1,12 @@
 # InvertedFinder
 
-Finds stock pairs that move in opposite directions. It loads a universe (the
-S&P 500 by default, or any ticker list), downloads recent daily adjusted closes
-from Yahoo Finance, ranks every pair by daily-return correlation over a
-lookback window, and reports the most negative ("inverse") pairs with
-reliability statistics in the terminal and in a CSV.
+Finds pairs of stocks whose daily returns are linked. In **inverse** mode it
+ranks pairs that move in opposite directions. In **delayed** mode it ranks
+"leader and follower" pairs: one ticker's returns track the other's from one
+to five days earlier, positively or negatively. It loads a universe (the S&P
+500 by default, or any ticker list), downloads recent daily adjusted closes
+from Yahoo Finance, and reports the strongest pairs with reliability
+statistics in the terminal and in a CSV.
 
 Nothing here is investment advice.
 
@@ -14,11 +16,18 @@ Nothing here is investment advice.
    offline snapshot), or your own `--tickers` list or ticker file.
 2. **Prices**: daily closes from Yahoo Finance through yfinance,
    split- and dividend-adjusted, covering two lookback windows.
-3. **Ranking**: for every unordered pair, the correlation of daily returns over
-   the last `--lookback` days, most negative first.
-4. **Reliability**: an out-of-sample check (`stable`), a two-sided p-value and a
-   Sidak-corrected significance flag, because with ~125,000 pairs the most
-   negative correlations are partly sampling noise. Pairs whose histories
+3. **Ranking** over the last `--lookback` days (default 126):
+   - *Inverse mode*: for every unordered pair, the correlation of daily
+     returns, most negative first.
+   - *Delayed mode*: for every pair, both directions and every lag from 1 to
+     `--max-lag` days. The pair's leader, follower and lag are the combination
+     with the highest robust strength: the weaker of the Pearson and the rank
+     (Spearman) correlation, so a few extreme days cannot pass for a
+     relationship.
+4. **Reliability**: an out-of-sample check in the equally long window before
+   (`stable`, `prior`), a p-value and a Sidak-corrected significance flag,
+   because with 125,000 pairs (1.25 million delayed correlations) the
+   strongest-looking pairs are partly sampling noise. Pairs whose histories
    overlap too little are counted as skipped, not silently dropped.
 5. **Output**: an ASCII table in the terminal and a CSV with full precision.
 
@@ -45,31 +54,38 @@ python3 -m venv .venv
 ## Usage
 
 ```
-python run_scan.py                                        # S&P 500, last 126 daily returns
+python run_scan.py                                        # S&P 500, inverse pairs, last 126 daily returns
 python run_scan.py --tickers SPY,SH,AAPL,MSFT             # your own list
 python run_scan.py --universe my_tickers.txt              # one per line, or the first CSV column
 python run_scan.py --lookback 60 --top 50 --stable-only   # shorter window, more rows, persistent pairs only
 python run_scan.py --min-abs-corr 0.3 --out results/pairs.csv
+python run_scan.py --mode lagged                          # delayed pairs, lags 1 to 5
+python run_scan.py --mode lagged --max-lag 10 --min-prior 0.2
+python run_scan.py --mode lagged --tickers <ticker>,<ticker-that-may-follow-it>
 ```
 
 | Option | Default | Meaning |
 |--------|---------|---------|
+| `--mode` | `inverse` | `inverse`: pairs moving in opposite directions; `lagged`: one ticker follows another |
 | `--universe` | `sp500` | `sp500`, or the path of a ticker file |
 | `--tickers` | | comma-separated tickers; skips the S&P 500 list |
 | `--refresh-universe` | off | fetch the S&P 500 list again even if cached |
+| `--max-lag` | 5 | delayed mode: largest delay tried, in trading days |
 | `--lookback` | 126 | daily returns in the ranking window |
 | `--recent` | 5 | closes spanned by the recent-return columns |
 | `--top` | 25 | pairs to print and write |
 | `--min-periods` | 60 | returns a ticker needs in the window to be ranked |
-| `--min-abs-corr` | 0.0 | keep only pairs with `corr <= -VALUE` |
-| `--stable-only` | off | keep only pairs also negatively correlated in the window before |
-| `--out` | `data/inverse_pairs.csv` in the project folder | CSV output path (parents are created) |
+| `--min-abs-corr` | 0.0 (inverse), 0.3 (delayed) | inverse: keep pairs with `corr <= -VALUE`; delayed: keep pairs whose robust strength is at least VALUE |
+| `--min-edge` | 0.0 | delayed mode: the lagged strength must exceed the same-day and the reverse strength by this much |
+| `--min-prior` | 0.0 | keep only pairs whose correlation in the window before has the same sign and at least this magnitude |
+| `--stable-only` | off | keep only pairs whose correlation in the window before has the same sign (inverse mode: negative) |
+| `--out` | `data/inverse_pairs.csv`, or `data/lagged_pairs.csv` in delayed mode | CSV output path (parents are created) |
 
 A ticker file has one ticker per line, or the first column of a CSV; `#`
 starts a comment and a `Ticker`/`Symbol` header row is ignored. Tickers use
 Yahoo's own format (`BRK-B`, `VOD.L`).
 
-### Columns
+### Columns: inverse mode
 
 | Column | Meaning |
 |--------|---------|
@@ -87,7 +103,31 @@ Yahoo's own format (`BRK-B`, `VOD.L`).
 The terminal shows the same columns under short names (`prior`, `stab`,
 `sidak`, `half1`, `half2`, `ret_A`, `ret_B`).
 
-### Example
+### Columns: delayed mode
+
+| Column | Meaning |
+|--------|---------|
+| `rank` | position after filtering, 1 = strongest |
+| `leader`, `follower` | the follower's return on day t tracks the leader's on day t minus the lag |
+| `lag_days` | the delay, 1 to `--max-lag` trading days |
+| `strength` | robust strength: the weaker of the two correlations below, 0 if they disagree in sign |
+| `corr_lag` | Pearson correlation at that lag, ranking window |
+| `corr_lag_rank` | Spearman (rank) correlation at that lag, ranking window |
+| `corr_same_day`, `corr_same_day_rank` | Pearson and Spearman with no delay |
+| `corr_reverse`, `corr_reverse_rank` | the other direction at the same lag |
+| `corr_lag_prior`, `corr_lag_prior_rank` | Pearson and Spearman at that lag over the window before |
+| `stable` | the prior-window correlation has the same sign (a coin flip by chance) |
+| `sign_flip` | same-day and lagged correlations have opposite signs |
+| `n` | overlapping pairs of returns at that lag |
+| `t_stat`, `p_value` | significance of the rank correlation, two-sided |
+| `significant_sidak` | `p_value` under the Sidak threshold for the number of correlations tested |
+| `ret_leader_recent`, `ret_follower_recent` | each ticker's return over the last `--recent` closes |
+
+The terminal shows `strength`, `corr`, `rank`, then the robust strength of the
+same-day link (`day0`), the reverse direction (`revrs`) and the prior window
+(`prior`), then `stab`, `flip`, `n`, `p_val` and `sidak`.
+
+### Example: inverse mode
 
 Real output on 2026-12-03 for the S&P 500, window 2026-06-05 to 2026-12-03
 (126 daily returns), first five of 25 rows:
@@ -107,7 +147,29 @@ Ranking window: 2026-06-05 to 2026-12-03 (126 daily returns)
 Prior window for stab: 2025-12-03 to 2026-06-04 (126 daily returns)
 ```
 
+### Example: delayed mode
+
+Same day and universe, `--mode lagged`, first five of 25 rows:
+
+```
+ #  leader  follower  days  strength    corr    rank    day0   revrs   prior  stab  flip    n    p_val  sidak
+ 1  PCAR    MRVL         1     0.396  -0.396  -0.400  +0.176  +0.016  -0.132   yes   yes  125  3.7e-06    no
+ 2  XEL     TDG          2     0.393  +0.393  +0.416  +0.165  -0.065  +0.117   yes    no  124  1.6e-06     no
+ 3  SYF     MDT          5     0.390  +0.390  +0.403  +0.288  +0.112  -0.134    no    no  121  4.7e-06     no
+ 4  CF      IVZ          2     0.387  +0.399  +0.387  -0.280  +0.098  -0.169    no   yes  124  9.0e-06     no
+ 5  LUV     UBER         5     0.384  +0.384  +0.424  +0.311  +0.127  +0.022   yes    no  121  1.3e-06     no
+
+Delayed pairs: 1,252,500 leader-follower-lag correlations tested (lags 1 to 5) across 501 tickers; excluded, too few returns in the window: AES, VYLR
+Median of each pair's best strength: 0.153 | Sidak threshold for 1,252,500 tests: p < 4.10e-08 (about |rank corr| >= 0.470); 0 of the 471 qualifying pairs clear it
+Chance check: 471 pairs reach strength 0.30; 957 reach it in a copy of the same returns with no timing link between tickers (if anything an overestimate)
+Of the 25 shown: stable 15 (50% by chance); same sign and prior strength >= 0.20: 0 (about 0.3 by chance); 17 distinct leaders, most frequent PCAR (7 rows)
+Ranking window: 2026-06-05 to 2026-12-03 (126 daily returns)
+Prior window for stab: 2025-12-03 to 2026-06-04 (126 daily returns)
+```
+
 ## Interpreting results
+
+### Inverse mode
 
 - **Read `sidak` and `stab` before the rank.** Ranking alone rewards noise: the
   most negative of 125,000 sample correlations are extreme even under pure
@@ -134,6 +196,41 @@ Prior window for stab: 2025-12-03 to 2026-06-04 (126 daily returns)
   Daily returns have fat tails and volatility clusters, so one earnings jump
   can drive both `corr` and its p-value.
 
+### Delayed mode
+
+- **Expect mostly noise in a same-market universe.** On 2026-12-03, 471 of
+  125,250 S&P 500 pairs reached the default strength of 0.30. None cleared the
+  Sidak bar (|rank correlation| >= 0.47 over 1.25 million tests). The table
+  above is a list of candidates, not discoveries.
+- **Read the footer's chance line and persistence line first.** The chance
+  check reruns the scan on a copy of the same returns in which each ticker's
+  idiosyncratic moves are re-timed (its market-driven part is kept). If about
+  as many pairs pass there, the hits are consistent with noise; that copy
+  lacks the cross-stock tail alignment of real data, so its count runs high.
+  `stab` alone is a coin flip (50% by chance); the count with a prior strength
+  of at least 0.20 is compared with its own chance rate.
+- **`strength` is deliberately conservative.** Ranking by Pearson alone would
+  put outliers first: among S&P 500 pairs with a Pearson lagged correlation of
+  0.40 or more, the median rank correlation at the same lag was 0.16. The
+  p-value is computed from the rank correlation for the same reason.
+- **A leader in many rows is one phenomenon.** In the example PCAR leads seven
+  of the 25 rows, all with `flip` set: it moves with its partners the same day
+  and against them the next, and its own returns mean-revert day to day. Check
+  such a ticker's data before trusting the pattern. Nearly half of the
+  qualifying pairs (226 of 471) were reversal patterns like this.
+- **The edge filter.** By default a pair is kept only if its lagged strength is
+  at least its same-day strength and its reverse strength, so a pair that is
+  mainly synchronous is not reported as delayed. `--min-edge` widens that
+  requirement.
+- **Where a delay is plausible.** Between listings of the same company in
+  markets with different closing times, along a supply chain, or between a
+  commodity and its producer. Use `--tickers` for such candidates; the scan
+  takes a few seconds for a handful of tickers.
+- **Approximations.** The rank correlation's p-value uses the same t
+  approximation as the Pearson one. Ranks are taken within each lag's aligned
+  sample, and the lag is chosen in the ranking window, so the prior window is
+  the only untouched check.
+
 ## Tests
 
 ```
@@ -152,8 +249,9 @@ inverted_finder/
   cli.py                  options and orchestration
   universe.py             S&P 500 loader, ticker lists and files
   provider.py             daily closes from Yahoo (the only price network call)
-  analytics.py            returns, correlations, pair statistics (pure)
-  report.py               terminal table, summary, CSV (pure)
+  analytics.py            inverse pairs: returns, correlations, pair statistics (pure)
+  lagged.py               delayed pairs: leader, follower and lag (pure)
+  report.py               terminal tables, summaries, CSV (pure)
   config.py               paths and endpoints
 universe/sp500.txt        dated offline snapshot of the constituents
 tests/                    pytest, network-free

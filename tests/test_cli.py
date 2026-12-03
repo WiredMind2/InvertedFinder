@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from helpers import gbm_returns, make_closes
-from inverted_finder import analytics, cli, config, provider, universe
+from inverted_finder import analytics, cli, config, lagged, provider, universe
 
 OUT = "pairs.csv"
 
@@ -26,7 +26,8 @@ def _yf_shaped(closes: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
 @pytest.fixture
 def fake_market(monkeypatch):
     """Serve seeded closes for any ticker list, offline. SH is SPY's exact
-    negative so the pipeline has a known answer; `calls` records each request."""
+    negative (a known inverse pair) and FOLL follows LEAD by three days (a
+    known delayed pair); `calls` records each request."""
     calls = []
 
     def fake_download(tickers, start, end, **kwargs):
@@ -35,6 +36,10 @@ def fake_market(monkeypatch):
         for ticker in tickers:
             if ticker == "SH" and "SPY" in tickers:
                 returns[ticker] = -returns["SPY"]
+            elif ticker == "FOLL" and "LEAD" in tickers:
+                follower = gbm_returns(_seed("FOLL noise"), 400, vol=0.0044)
+                follower[3:] += 0.9 * returns["LEAD"][:-3]
+                returns[ticker] = follower
             else:
                 returns[ticker] = gbm_returns(_seed(ticker), 400)
         closes = make_closes(returns, start=pd.Timestamp(start).strftime("%Y-%m-%d"))
@@ -68,13 +73,19 @@ def test_help_lists_every_option_with_defaults(capsys):
     assert exit_info.value.code == 0
     flat = " ".join(capsys.readouterr().out.split())  # help text wraps with the terminal width
     for option in [
-        "--universe", "--tickers", "--refresh-universe", "--lookback", "--recent",
-        "--top", "--min-periods", "--min-abs-corr", "--stable-only", "--out",
+        "--universe", "--tickers", "--refresh-universe", "--mode", "--max-lag", "--lookback",
+        "--recent", "--top", "--min-periods", "--min-abs-corr", "--min-edge", "--min-prior",
+        "--stable-only", "--out",
     ]:
         assert option in flat, option
     assert "--lookback LOOKBACK daily returns in the ranking window (default: 126)" in flat
     assert "--top TOP pairs to print and write (default: 25)" in flat
-    assert "(default: data/inverse_pairs.csv in the project folder)" in flat
+    assert "--max-lag MAX_LAG lagged mode: largest delay tried, in trading days (default: 5)" in flat
+    assert "--min-edge MIN_EDGE" in flat and "(default: 0.0)" in flat
+    assert "--min-prior MIN_PRIOR" in flat
+    assert "--mode {inverse,lagged}" in flat
+    assert "(default 0.0)" in flat and "(default 0.3)" in flat  # --min-abs-corr, per mode
+    assert "(default: data/inverse_pairs.csv, or data/lagged_pairs.csv in lagged mode, in the project folder)" in flat
 
 
 def test_fetch_window_covers_two_lookbacks():
@@ -341,3 +352,118 @@ def test_rate_limit_warning_reaches_the_user(monkeypatch, no_sp500_download, cap
     captured = capsys.readouterr()
     assert captured.err.splitlines() == ["warning: Yahoo rate limit: 1 tickers still without data after 4 attempts"]
     assert "1 without data: AAPL" in captured.out
+
+
+# --- delayed mode -----------------------------------------------------------
+
+LAGGED_TICKERS = "LEAD,FOLL,AAPL,MSFT,XOM"
+
+
+def test_lagged_mode_ranks_a_planted_follower_first(fake_market, no_sp500_download, tmp_path, capsys):
+    out = tmp_path / OUT
+
+    code = cli.main(["--mode", "lagged", "--tickers", LAGGED_TICKERS, "--out", str(out)])
+
+    stdout = capsys.readouterr().out
+    back = pd.read_csv(out)
+    assert code == 0
+    assert list(back.columns) == lagged.LAG_COLUMNS
+    assert (back.iloc[0]["leader"], back.iloc[0]["follower"], back.iloc[0]["lag_days"]) == ("LEAD", "FOLL", 3)
+    lines = stdout.splitlines()
+    header_at = next(i for i, line in enumerate(lines) if line.split()[:4] == ["#", "leader", "follower", "days"])
+    assert len(lines[header_at].split()) == 15
+    assert lines[header_at + 2].split()[:4] == ["1", "LEAD", "FOLL", "3"]
+    assert "Delayed pairs: 100 leader-follower-lag correlations tested (lags 1 to 5) across 5 tickers" in stdout
+    assert "Sidak threshold for 100 tests" in stdout
+    assert re.search(r"Chance check: \d+ pairs reach strength 0\.30; \d+ reach it in a copy", stdout)
+    assert re.search(
+        r"Of the \d+ shown: stable \d+ \(50% by chance\); same sign and prior strength >= 0\.20: "
+        r"\d+ \(about [\d.]+ by chance\)",
+        stdout,
+    )
+    assert "Ranking window:" in stdout and "Prior window for stab:" in stdout
+
+
+def test_default_mode_is_unchanged(fake_market, no_sp500_download, tmp_path, capsys):
+    out = tmp_path / OUT
+
+    assert cli.main(["--tickers", "SPY,SH,AAPL", "--out", str(out)]) == 0
+
+    stdout = capsys.readouterr().out
+    assert list(pd.read_csv(out).columns) == analytics.REPORT_COLUMNS
+    assert "Pairs tested:" in stdout
+    assert "Delayed pairs:" not in stdout
+    assert "leader" not in stdout
+
+
+def test_lagged_default_min_abs_corr_is_point_three(fake_market, no_sp500_download, tmp_path):
+    default_out, lower_out = tmp_path / "default.csv", tmp_path / "lower.csv"
+
+    assert cli.main(["--mode", "lagged", "--tickers", LAGGED_TICKERS, "--out", str(default_out)]) == 0
+    assert cli.main(
+        ["--mode", "lagged", "--tickers", LAGGED_TICKERS, "--min-abs-corr", "0.0", "--out", str(lower_out)]
+    ) == 0
+
+    default = pd.read_csv(default_out)
+    assert len(default) >= 1
+    assert (default["strength"] >= 0.3).all()
+    assert len(pd.read_csv(lower_out)) > len(default)
+
+
+def test_lagged_stable_only_and_min_prior(fake_market, no_sp500_download, tmp_path):
+    tickers = "LEAD,FOLL,AAPL,MSFT,XOM"
+    paths = {"base": tmp_path / "base.csv", "stable": tmp_path / "stable.csv", "prior": tmp_path / "prior.csv"}
+    extras = {"base": [], "stable": ["--stable-only"], "prior": ["--min-prior", "0.5"]}
+    for name, path in paths.items():
+        assert cli.main(["--mode", "lagged", "--tickers", tickers, "--out", str(path), *extras[name]]) == 0
+
+    assert pd.read_csv(paths["stable"])["stable"].all()
+    prior = pd.read_csv(paths["prior"])
+    assert ((prior["leader"] == "LEAD") & (prior["follower"] == "FOLL")).all()
+    assert prior["stable"].all()
+    assert (prior["corr_lag_prior_rank"].abs() >= 0.5).all()
+    assert len(prior) <= len(pd.read_csv(paths["base"]))
+
+
+def test_each_mode_writes_its_own_default_csv(fake_market, no_sp500_download, monkeypatch, tmp_path):
+    assert cli.DEFAULT_OUT == config.DATA_DIR / "inverse_pairs.csv"
+    assert cli.DEFAULT_OUT_LAGGED == config.DATA_DIR / "lagged_pairs.csv"
+    monkeypatch.setattr(cli, "DEFAULT_OUT", tmp_path / "inverse_default.csv")
+    monkeypatch.setattr(cli, "DEFAULT_OUT_LAGGED", tmp_path / "lagged_default.csv")
+
+    assert cli.main(["--mode", "lagged", "--tickers", LAGGED_TICKERS]) == 0
+    assert cli.main(["--tickers", "SPY,SH,AAPL"]) == 0
+
+    assert list(pd.read_csv(tmp_path / "lagged_default.csv").columns) == lagged.LAG_COLUMNS
+    assert list(pd.read_csv(tmp_path / "inverse_default.csv").columns) == analytics.REPORT_COLUMNS
+
+
+def test_lagged_rejects_impossible_max_lag(fake_market, capsys):
+    for value, message in (
+        ("0", "max_lag must be at least 1"),
+        ("300", "max_lag (300) is too large for lookback (126) and min_periods (60)"),
+    ):
+        code = cli.main(["--mode", "lagged", "--tickers", LAGGED_TICKERS, "--max-lag", value, "--out", OUT])
+
+        assert code == 1
+        assert capsys.readouterr().err.splitlines() == [f"error: {message}"]
+    assert fake_market == []  # rejected before anything is downloaded
+
+
+def test_unknown_mode_is_a_usage_error(fake_market):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--mode", "sideways", "--out", OUT])
+
+    assert exit_info.value.code == 2
+    assert fake_market == []
+
+
+def test_min_prior_in_inverse_mode(fake_market, no_sp500_download, tmp_path):
+    out = tmp_path / OUT
+
+    assert cli.main(["--tickers", "SPY,SH,AAPL,MSFT", "--min-prior", "0.5", "--out", str(out)]) == 0
+
+    back = pd.read_csv(out)
+    assert back["stable"].all()
+    assert (back["corr_prior"].abs() >= 0.5).all()
+    assert {"SH", "SPY"} <= set(back["ticker_a"]) | set(back["ticker_b"])

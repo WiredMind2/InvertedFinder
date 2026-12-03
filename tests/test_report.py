@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -5,7 +6,7 @@ import pandas as pd
 import pytest
 
 from helpers import gbm_returns, make_closes
-from inverted_finder import analytics, report
+from inverted_finder import analytics, lagged, report
 
 
 def _row(**overrides) -> pd.DataFrame:
@@ -197,3 +198,128 @@ def test_write_csv_empty_writes_header_only(tmp_path):
 
     assert content.splitlines() == [",".join(analytics.REPORT_COLUMNS)]
     assert pd.read_csv(path).empty
+
+
+def test_inverse_table_fits_a_normal_terminal():
+    ranking, selected = _sample(top=25)
+
+    text = report.format_table(selected, recent=5)
+
+    assert text.isascii()
+    assert max(len(line) for line in text.splitlines()) <= 120
+
+
+# --- delayed mode -----------------------------------------------------------
+
+def _lagged_sample(top: int = 3):
+    leader = gbm_returns(1, 150, vol=0.01)
+    follower = gbm_returns(8, 150, vol=0.0044)
+    follower[3:] += 0.9 * leader[:-3]
+    series = {"LEAD": leader, "FOLL": follower}
+    series.update({f"T{k}": gbm_returns(50 + k, 150) for k in range(3)})
+    ranking = lagged.rank_lagged_pairs(make_closes(series), lookback=60, max_lag=5, min_periods=30)
+    qualifying = lagged.select_pairs(ranking.pairs, min_abs_corr=0.3)
+    return ranking, qualifying.head(top), qualifying
+
+
+def _lagged_row(**overrides) -> pd.DataFrame:
+    base = {
+        "rank": 1, "leader": "PCAR", "follower": "MRVL", "lag_days": 1, "strength": 0.396,
+        "corr_lag": -0.396, "corr_lag_rank": -0.4001, "corr_same_day": 0.30,
+        "corr_same_day_rank": 0.25, "corr_reverse": 0.05, "corr_reverse_rank": 0.02,
+        "corr_lag_prior": -0.132, "corr_lag_prior_rank": -0.132, "stable": True, "sign_flip": True,
+        "n": 125, "t_stat": -4.7, "p_value": 3.74e-06, "significant_sidak": False,
+        "ret_leader_recent": 0.01, "ret_follower_recent": -0.02,
+    }
+    base.update(overrides)
+    return pd.DataFrame([base])[lagged.LAG_COLUMNS]
+
+
+def test_lagged_table_has_header_legend_and_one_row_per_pair():
+    ranking, selected, _ = _lagged_sample(top=2)
+
+    text = report.format_lagged_table(selected)
+    lines = text.splitlines()
+
+    assert text.isascii()
+    assert len(lines) == 2 + 2 + 1 + 6  # header, ruler, rows, blank, 6 legend lines
+    assert max(len(line) for line in lines) <= 120
+    assert lines[0].split() == report._LAG_HEADERS
+    for line in lines[2:4]:
+        assert len(line.split()) == 15
+    assert lines[2].split()[:5] == ["1", "LEAD", "FOLL", "3", "0.916"]
+
+
+def test_lagged_table_formats_values():
+    text = report.format_lagged_table(_lagged_row())
+
+    assert text.splitlines()[2].split() == [
+        "1", "PCAR", "MRVL", "1", "0.396", "-0.396", "-0.400", "+0.250", "+0.020", "-0.132",
+        "yes", "yes", "125", "3.7e-06", "no",
+    ]
+
+
+def test_lagged_table_robust_columns_follow_the_strength_rule():
+    clash = report.format_lagged_table(_lagged_row(corr_same_day_rank=-0.4, corr_reverse_rank=float("nan")))
+    row = clash.splitlines()[2].split()
+
+    assert row[7] == "+0.000"  # Pearson and rank disagree: no robust same-day link
+    assert row[8] == "n/a"
+    assert report.format_lagged_table(pd.DataFrame(columns=lagged.LAG_COLUMNS)) == "No pairs qualify with these settings."
+
+
+def test_lagged_summary_states_tests_sidak_chance_and_persistence():
+    ranking, shown, qualifying = _lagged_sample(top=2)
+
+    lines = report.lagged_summary_lines(ranking, shown, qualifying, base=4, chance=9, min_abs_corr=0.3, out_path="x.csv")
+
+    assert lines[0] == (
+        f"Delayed pairs: {ranking.correlations_tested} leader-follower-lag correlations tested "
+        f"(lags 1 to 5) across {ranking.retained} tickers"
+    )
+    assert lines[1].startswith(f"Median of each pair's best strength: {ranking.median_strength:.3f} | ")
+    assert f"Sidak threshold for {ranking.correlations_tested} tests: p < {ranking.sidak_alpha:.2e}" in lines[1]
+    assert lines[1].endswith(f"; {int(qualifying['significant_sidak'].sum())} of the {len(qualifying)} qualifying pairs clear it")
+    assert lines[2] == (
+        "Chance check: 4 pairs reach strength 0.30; 9 reach it in a copy of the same returns "
+        "with no timing link between tickers (if anything an overestimate)"
+    )
+    counts = shown["leader"].value_counts()
+    leaders = f"{len(counts)} distinct leaders, most frequent {counts.index[0]} ({int(counts.iloc[0])} rows)"
+    assert re.match(
+        rf"Of the 2 shown: stable \d+ \(50% by chance\); same sign and prior strength >= 0\.20: \d+ "
+        rf"\(about [\d.]+ by chance\); {re.escape(leaders)}",
+        lines[3],
+    )
+    assert lines[4].startswith("Ranking window: ") and lines[5].startswith("Prior window for stab: ")
+    assert lines[6] == f"Showing 2 of {len(qualifying)} qualifying pairs; CSV written to x.csv"
+
+
+def test_lagged_summary_without_shown_pairs_has_no_nan():
+    ranking, _, qualifying = _lagged_sample(top=0)
+    empty = pd.DataFrame(columns=lagged.LAG_COLUMNS)
+
+    lines = report.lagged_summary_lines(ranking, empty, qualifying, base=4, chance=9, min_abs_corr=None, out_path=None)
+
+    assert "nan" not in "\n".join(lines)
+    assert lines[2] == (
+        "Chance check: 4 pairs reach the strength threshold; 9 reach it in a copy of the "
+        "same returns with no timing link between tickers (if anything an overestimate)"
+    )
+    assert lines[3] == (
+        "Of the 0 shown: stable 0 (50% by chance); same sign and prior strength >= 0.20: 0 "
+        "(about 0.0 by chance)"
+    )
+    assert lines[6] == f"Showing 0 of {len(qualifying)} qualifying pairs"
+
+
+def test_lagged_csv_round_trips_with_the_lagged_columns(tmp_path):
+    _, selected, _ = _lagged_sample(top=2)
+    path = tmp_path / "lagged.csv"
+
+    report.write_csv(selected, path, lagged.LAG_COLUMNS)
+    back = pd.read_csv(path)
+
+    assert list(back.columns) == lagged.LAG_COLUMNS
+    assert back["rank"].dtype.kind == "i" and back["lag_days"].dtype.kind == "i"
+    assert back["leader"].tolist() == selected["leader"].tolist()

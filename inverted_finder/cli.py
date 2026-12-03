@@ -1,4 +1,8 @@
-"""Command line: load a universe, fetch daily closes, rank inverse pairs, report."""
+"""Command line: load a universe, fetch daily closes, rank pairs, report.
+
+Two modes. `inverse` ranks pairs whose daily returns move in opposite
+directions. `lagged` ranks delayed pairs: one ticker follows another.
+"""
 
 import argparse
 import sys
@@ -8,11 +12,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import analytics, config, provider, report, universe
+from . import analytics, config, lagged, provider, report, universe
 from .provider import PriceDownloadError
 
 CALENDAR_DAYS_PER_RETURN = 1.6  # trading days to calendar days, holidays included
 DEFAULT_OUT = config.DATA_DIR / "inverse_pairs.csv"
+DEFAULT_OUT_LAGGED = config.DATA_DIR / "lagged_pairs.csv"
+MODES = ("inverse", "lagged")
 MARKET_TZ = "America/New_York"
 MARKET_CLOSE_HOUR = 16
 
@@ -38,6 +44,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="fetch the S&P 500 list again even if it is cached",
     )
     parser.add_argument(
+        "--mode",
+        choices=MODES,
+        default="inverse",
+        help="'inverse': pairs moving in opposite directions; 'lagged': one ticker follows another",
+    )
+    parser.add_argument(
+        "--max-lag",
+        type=int,
+        default=lagged.DEFAULT_MAX_LAG,
+        help="lagged mode: largest delay tried, in trading days",
+    )
+    parser.add_argument(
         "--lookback",
         type=int,
         default=analytics.DEFAULT_LOOKBACK,
@@ -61,18 +79,37 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--min-abs-corr",
         type=float,
-        default=0.0,
-        help="keep only pairs with corr <= -VALUE",
+        default=argparse.SUPPRESS,
+        help=(
+            "minimum magnitude. inverse mode: keep pairs with corr <= -VALUE "
+            f"(default {0.0}); lagged mode: keep pairs whose robust strength "
+            f"is >= VALUE (default {lagged.DEFAULT_MIN_STRENGTH})"
+        ),
+    )
+    parser.add_argument(
+        "--min-edge",
+        type=float,
+        default=lagged.DEFAULT_MIN_EDGE,
+        help="lagged mode: the lagged strength must exceed the same-day and the reverse strength by this much",
+    )
+    parser.add_argument(
+        "--min-prior",
+        type=float,
+        default=lagged.DEFAULT_MIN_PRIOR,
+        help="keep only pairs whose correlation in the window before has the same sign and at least this magnitude",
     )
     parser.add_argument(
         "--stable-only",
         action="store_true",
-        help="keep only pairs also negatively correlated in the window before",
+        help="keep only pairs whose correlation in the window before has the same sign (inverse mode: negative)",
     )
     parser.add_argument(
         "--out",
         default=argparse.SUPPRESS,
-        help="CSV output path (default: data/inverse_pairs.csv in the project folder)",
+        help=(
+            "CSV output path (default: data/inverse_pairs.csv, or "
+            "data/lagged_pairs.csv in lagged mode, in the project folder)"
+        ),
     )
     return parser
 
@@ -101,22 +138,54 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    out = Path(getattr(args, "out", None) or DEFAULT_OUT)
+    lagged_mode = args.mode == "lagged"
+    out = Path(getattr(args, "out", None) or (DEFAULT_OUT_LAGGED if lagged_mode else DEFAULT_OUT))
+    min_abs_corr = getattr(args, "min_abs_corr", None)
+    if min_abs_corr is None:
+        min_abs_corr = lagged.DEFAULT_MIN_STRENGTH if lagged_mode else 0.0
     try:
+        if args.top < 1:
+            raise ValueError("top must be at least 1")
+        # Reject settings that cannot work before anything is downloaded.
+        if lagged_mode:
+            lagged.check_settings(args.max_lag, args.lookback, args.recent, args.min_periods)
+        else:
+            analytics.check_settings(args.lookback, args.recent, args.min_periods)
         tickers = _universe(args)
         closes, missing = provider.fetch_closes(tickers, *fetch_window(args.lookback))
-        ranking = analytics.rank_inverse_pairs(
-            closes,
-            lookback=args.lookback,
-            recent=args.recent,
-            min_periods=args.min_periods,
-        )
-        selected = analytics.select_pairs(
-            ranking.pairs, args.min_abs_corr, args.stable_only, top=args.top
-        )
-        qualifying = len(
-            analytics.select_pairs(ranking.pairs, args.min_abs_corr, args.stable_only)
-        )
+        if lagged_mode:
+            ranking = lagged.rank_lagged_pairs(
+                closes,
+                max_lag=args.max_lag,
+                lookback=args.lookback,
+                recent=args.recent,
+                min_periods=args.min_periods,
+            )
+            qualifying = lagged.select_pairs(
+                ranking.pairs, min_abs_corr, args.min_edge, args.min_prior, args.stable_only
+            )
+            selected = _top(qualifying, args.top, lagged.LAG_COLUMNS)
+            base = len(lagged.select_pairs(ranking.pairs, min_abs_corr, args.min_edge))
+            chance = lagged.chance_hits(ranking, min_abs_corr, args.min_edge)
+            table = report.format_lagged_table(selected)
+            summary = report.lagged_summary_lines(
+                ranking, selected, qualifying, base, chance, min_abs_corr, out
+            )
+            columns = lagged.LAG_COLUMNS
+        else:
+            ranking = analytics.rank_inverse_pairs(
+                closes,
+                lookback=args.lookback,
+                recent=args.recent,
+                min_periods=args.min_periods,
+            )
+            qualifying = analytics.select_pairs(
+                ranking.pairs, min_abs_corr, args.stable_only, min_prior=args.min_prior
+            )
+            selected = _top(qualifying, args.top, analytics.REPORT_COLUMNS)
+            table = report.format_table(selected, args.recent)
+            summary = report.summary_lines(ranking, selected, len(qualifying), out)
+            columns = analytics.REPORT_COLUMNS
 
         missing_note = (
             f" ({len(missing)} without data: {', '.join(missing)})" if missing else ""
@@ -130,14 +199,21 @@ def _run(args: argparse.Namespace) -> int:
             f"{len(closes)} trading days (Yahoo daily adjusted closes)"
             f"{intraday_note(closes)}"
         )
-        print(report.format_table(selected, args.recent))
-        report.write_csv(selected, out)
-        for line in report.summary_lines(ranking, selected, qualifying, out):
+        print(table)
+        report.write_csv(selected, out, columns)
+        for line in summary:
             print(line)
     except (PriceDownloadError, OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _top(qualifying: pd.DataFrame, top: int, columns: list[str]) -> pd.DataFrame:
+    """The first `top` qualifying pairs, numbered 1..K."""
+    selected = qualifying.head(top).copy()
+    selected["rank"] = range(1, len(selected) + 1)
+    return selected.reset_index(drop=True)[columns]
 
 
 def _universe(args: argparse.Namespace) -> list[str]:

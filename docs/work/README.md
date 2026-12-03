@@ -1,8 +1,9 @@
 # Work register — InvertedFinder
 
-CLI that ranks stock pairs whose daily returns move in opposite directions
-("inverse pairs"), by default across the S&P 500, and prints the result and
-writes it to a CSV.
+CLI that ranks stock pairs whose daily returns are linked: moving in opposite
+directions ("inverse pairs") or following each other with a delay ("delayed
+pairs", one leader and one follower). By default across the S&P 500; prints
+the result and writes a CSV.
 
 ## Items
 
@@ -13,6 +14,8 @@ writes it to a CSV.
 | [US-003](items/US-003.md) | Rank inverse pairs by return correlation | 5 | Done |
 | [US-004](items/US-004.md) | Print the ranked table and export it to CSV | 3 | Done |
 | [US-005](items/US-005.md) | Run the full scan from the command line with configurable options | 3 | Done |
+| [US-006](items/US-006.md) | Rank delayed pairs (one ticker follows another) | 5 | Done |
+| [US-007](items/US-007.md) | Run a delayed-pair scan from the command line | 3 | Done |
 
 ## Epics / icebox
 
@@ -31,10 +34,14 @@ writes it to a CSV.
   already works through `--tickers` / `--universe FILE`.
 - **Same-day price cache** (icebox): store closes per run date so reruns and
   checks do not refetch from Yahoo; must handle the partial intraday bar.
-- **Robustness to fat tails** (icebox): Spearman or winsorized returns per
-  pair, so one earnings jump cannot drive a correlation and its p-value.
+- **Robustness to fat tails in the inverse mode** (icebox): the delayed mode
+  already ranks by the weaker of Pearson and Spearman; do the same for inverse
+  pairs.
 - **Control over the forming bar** (icebox): an `--end DATE` option, and an
   option to drop today's bar while the US session is open.
+- **Delayed pairs dominated by the same-day link** (icebox): the delayed mode
+  only returns pairs whose lagged correlation is at least as strong as the
+  same-day one; cross-market listings (ADR and home listing) often have both.
 
 ## Archive
 

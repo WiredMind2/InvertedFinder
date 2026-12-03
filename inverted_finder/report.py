@@ -1,13 +1,16 @@
-"""Terminal table and CSV export for selected inverse pairs.
+"""Terminal tables and CSV export for selected pairs.
 
-The table is ASCII only, so it survives a cp1252 Windows console. The CSV
-keeps the canonical column names and full-precision values.
+Tables are ASCII only, so they survive a cp1252 Windows console. The CSV
+keeps the canonical column names and full-precision values. The inverse mode
+and the delayed mode each have their own columns, legend and summary.
 """
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
+from . import lagged
 from .analytics import REPORT_COLUMNS, PairRanking
 
 _HEADERS = [
@@ -23,10 +26,22 @@ _LEGEND = (
     "tests | half1/half2: window halves\n"
     "ret_A/ret_B: return over the last N closes"
 )
+_LAG_HEADERS = [
+    "#", "leader", "follower", "days", "strength", "corr", "rank", "day0",
+    "revrs", "prior", "stab", "flip", "n", "p_val", "sidak",
+]
+_LAG_LEGEND = (
+    "leader/follower: the follower's return tracks the leader's from `days` days earlier\n"
+    "strength: the weaker of corr and rank, so a few extreme days cannot carry a pair\n"
+    "corr: Pearson | rank: Spearman | day0/revrs/prior: strength for the same-day link, the reverse\n"
+    "direction, the window before | stab: same sign in the window before (50% by chance)\n"
+    "flip: same-day and lagged signs differ | p_val: of the rank correlation, two-sided\n"
+    "sidak: p_val under the Sidak threshold for the number of correlations tested"
+)
 
 
 def format_table(selected: pd.DataFrame, recent: int) -> str:
-    """Aligned ASCII table: a header, a legend, then one row per pair."""
+    """Aligned ASCII table of inverse pairs: a header, a legend, one row each."""
     if selected.empty:
         return _NO_PAIRS
     rows = [
@@ -49,15 +64,34 @@ def format_table(selected: pd.DataFrame, recent: int) -> str:
         for _, pair in selected.iterrows()
     ]
     headers = _HEADERS[:-2] + [f"ret_A({recent}d)", f"ret_B({recent}d)"]
-    widths = [max(len(h), *(len(row[c]) for row in rows)) for c, h in enumerate(headers)]
-    lines = [
-        _justify(headers, widths),
-        "  ".join("-" * width for width in widths),
+    return _render(headers, rows, _LEGEND)
+
+
+def format_lagged_table(selected: pd.DataFrame) -> str:
+    """Aligned ASCII table of delayed pairs: a header, a legend, one row each."""
+    if selected.empty:
+        return _NO_PAIRS
+    rows = [
+        [
+            str(int(pair["rank"])),
+            str(pair["leader"]),
+            str(pair["follower"]),
+            str(int(pair["lag_days"])),
+            f"{pair['strength']:.3f}",
+            _signed(pair["corr_lag"], 3),
+            _signed(pair["corr_lag_rank"], 3),
+            _robust(pair["corr_same_day"], pair["corr_same_day_rank"]),
+            _robust(pair["corr_reverse"], pair["corr_reverse_rank"]),
+            _robust(pair["corr_lag_prior"], pair["corr_lag_prior_rank"]),
+            _yes_no(pair["stable"]),
+            _yes_no(pair["sign_flip"]),
+            str(int(pair["n"])),
+            _p_value(pair["p_value"]),
+            _yes_no(pair["significant_sidak"]),
+        ]
+        for _, pair in selected.iterrows()
     ]
-    lines.extend(_justify(row, widths) for row in rows)
-    lines.append("")
-    lines.append(_LEGEND)
-    return "\n".join(lines)
+    return _render(_LAG_HEADERS, rows, _LAG_LEGEND)
 
 
 def summary_lines(
@@ -66,7 +100,8 @@ def summary_lines(
     qualifying: int,
     out_path=None,
 ) -> list[str]:
-    """Footer: what was tested, the Sidak bar, the windows, and what is shown."""
+    """Inverse-mode footer: what was tested, the Sidak bar, the windows, what
+    is shown."""
     pairs = ranking.pairs
     tested = f"Pairs tested: {ranking.pairs_tested:,} across {ranking.retained} tickers"
     if ranking.pairs_untested:
@@ -81,18 +116,6 @@ def summary_lines(
         )
     else:
         sidak = "Sidak threshold: n/a, no pair could be tested"
-    if ranking.prior_start is None:
-        prior = "Prior window for stab: none, not enough history"
-    else:
-        shorter = (
-            f", shorter than the ranking window"
-            if ranking.prior_returns < ranking.window_returns
-            else ""
-        )
-        prior = (
-            f"Prior window for stab: {ranking.prior_start:%Y-%m-%d} to "
-            f"{ranking.prior_end:%Y-%m-%d} ({ranking.prior_returns} daily returns{shorter})"
-        )
     median = "n/a" if pd.isna(ranking.median_corr) else f"{ranking.median_corr:+.3f}"
     shown = f"Showing {len(selected):,} of {qualifying:,} qualifying pairs"
     if out_path is not None:
@@ -102,19 +125,112 @@ def summary_lines(
         f"Median pairwise correlation: {median}; negative: {(pairs['corr'] < 0).sum():,}; "
         f"stable: {int(pairs['stable'].sum()):,}",
         sidak,
-        f"Ranking window: {ranking.window_start:%Y-%m-%d} to {ranking.window_end:%Y-%m-%d} "
-        f"({ranking.window_returns} daily returns)",
-        prior,
+        _windows(ranking),
+        _prior_window(ranking),
         shown,
     ]
 
 
-def write_csv(selected: pd.DataFrame, path) -> Path:
+def lagged_summary_lines(
+    ranking: lagged.LagRanking,
+    shown: pd.DataFrame,
+    qualifying: pd.DataFrame,
+    base: int,
+    chance: int,
+    min_abs_corr: float | None,
+    out_path=None,
+) -> list[str]:
+    """Delayed-mode footer: what was tested, the Sidak bar, the chance check,
+    how the shown pairs hold up out of sample, the windows, what is shown."""
+    tested = (
+        f"Delayed pairs: {ranking.correlations_tested:,} leader-follower-lag "
+        f"correlations tested (lags 1 to {ranking.max_lag}) across {ranking.retained} tickers"
+    )
+    if ranking.pairs_untested:
+        tested += f"; {ranking.pairs_untested:,} pairs skipped, too little overlap"
+    if ranking.excluded:
+        tested += f"; excluded, too few returns in the window: {', '.join(ranking.excluded)}"
+    median = "n/a" if pd.isna(ranking.median_strength) else f"{ranking.median_strength:.3f}"
+    if ranking.correlations_tested:
+        sidak = (
+            f"Sidak threshold for {ranking.correlations_tested:,} tests: p < "
+            f"{ranking.sidak_alpha:.2e} (about |rank corr| >= {ranking.sidak_min_abs_corr:.3f})"
+        )
+    else:
+        sidak = "Sidak threshold: n/a, no correlation could be tested"
+    significant = int(qualifying["significant_sidak"].sum())
+    chance_line = f"Chance check: {base:,} pairs reach the strength threshold"
+    if min_abs_corr is not None:
+        chance_line = f"Chance check: {base:,} pairs reach strength {min_abs_corr:.2f}"
+    chance_line += (
+        f"; {chance:,} reach it in a copy of the same returns with no timing link "
+        "between tickers (if anything an overestimate)"
+    )
+    n_typical = int(shown["n"].median()) if len(shown) else 0
+    expected = len(shown) * lagged.prior_chance(n_typical, 0.2) if len(shown) else 0.0
+    prior_strength = lagged.strength_of(shown["corr_lag_prior"], shown["corr_lag_prior_rank"])
+    persistent = int((shown["stable"] & (prior_strength >= 0.2)).sum()) if len(shown) else 0
+    leaders = shown["leader"].value_counts()
+    persistence = (
+        f"Of the {len(shown):,} shown: stable {int(shown['stable'].sum()):,} (50% by chance); "
+        f"same sign and prior strength >= 0.20: {persistent:,} (about {expected:.1f} by chance)"
+    )
+    if len(leaders):
+        persistence += f"; {len(leaders)} distinct leaders, most frequent {leaders.index[0]} ({int(leaders.iloc[0])} rows)"
+    shown_line = f"Showing {len(shown):,} of {len(qualifying):,} qualifying pairs"
+    if out_path is not None:
+        shown_line += f"; CSV written to {out_path}"
+    return [
+        tested,
+        f"Median of each pair's best strength: {median} | {sidak}; "
+        f"{significant:,} of the {len(qualifying):,} qualifying pairs clear it",
+        chance_line,
+        persistence,
+        _windows(ranking),
+        _prior_window(ranking),
+        shown_line,
+    ]
+
+
+def write_csv(selected: pd.DataFrame, path, columns: list[str] = REPORT_COLUMNS) -> Path:
     """Write the selection as UTF-8 CSV, creating parent directories."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    selected[REPORT_COLUMNS].to_csv(path, index=False, encoding="utf-8")
+    selected[columns].to_csv(path, index=False, encoding="utf-8")
     return path
+
+
+def _render(headers: list[str], rows: list[list[str]], legend: str) -> str:
+    widths = [max(len(h), *(len(row[c]) for row in rows)) for c, h in enumerate(headers)]
+    lines = [
+        _justify(headers, widths),
+        "  ".join("-" * width for width in widths),
+    ]
+    lines.extend(_justify(row, widths) for row in rows)
+    lines.append("")
+    lines.append(legend)
+    return "\n".join(lines)
+
+
+def _windows(ranking) -> str:
+    return (
+        f"Ranking window: {ranking.window_start:%Y-%m-%d} to {ranking.window_end:%Y-%m-%d} "
+        f"({ranking.window_returns} daily returns)"
+    )
+
+
+def _prior_window(ranking) -> str:
+    if ranking.prior_start is None:
+        return "Prior window for stab: none, not enough history"
+    shorter = (
+        ", shorter than the ranking window"
+        if ranking.prior_returns < ranking.window_returns
+        else ""
+    )
+    return (
+        f"Prior window for stab: {ranking.prior_start:%Y-%m-%d} to "
+        f"{ranking.prior_end:%Y-%m-%d} ({ranking.prior_returns} daily returns{shorter})"
+    )
 
 
 def _justify(fields: list[str], widths: list[int]) -> str:
@@ -126,6 +242,13 @@ def _justify(fields: list[str], widths: list[int]) -> str:
 
 def _signed(value, digits: int) -> str:
     return "n/a" if pd.isna(value) else f"{value:+.{digits}f}"
+
+
+def _robust(pearson, rank) -> str:
+    """Signed robust strength: the weaker of the two, with the sign they share."""
+    if pd.isna(pearson) or pd.isna(rank):
+        return "n/a"
+    return f"{float(np.sign(pearson)) * float(lagged.strength_of(pearson, rank)):+.3f}"
 
 
 def _percent(value) -> str:
