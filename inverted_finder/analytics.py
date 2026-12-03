@@ -70,14 +70,8 @@ def correlation_stats(corr, n) -> tuple[np.ndarray, np.ndarray]:
     return t, p
 
 
-def rank_inverse_pairs(
-    closes: pd.DataFrame,
-    lookback: int = DEFAULT_LOOKBACK,
-    recent: int = DEFAULT_RECENT,
-    min_periods: int = DEFAULT_MIN_PERIODS,
-    alpha: float = ALPHA,
-) -> PairRanking:
-    """Correlate every pair of tickers over the last `lookback` daily returns."""
+def check_settings(lookback: int, recent: int, min_periods: int) -> None:
+    """Raise ValueError for window settings that cannot produce a ranking."""
     if lookback < 1:
         raise ValueError("lookback must be at least 1")
     if recent < 1:
@@ -88,6 +82,17 @@ def rank_inverse_pairs(
         raise ValueError(
             f"min_periods ({min_periods}) cannot exceed lookback ({lookback})"
         )
+
+
+def rank_inverse_pairs(
+    closes: pd.DataFrame,
+    lookback: int = DEFAULT_LOOKBACK,
+    recent: int = DEFAULT_RECENT,
+    min_periods: int = DEFAULT_MIN_PERIODS,
+    alpha: float = ALPHA,
+) -> PairRanking:
+    """Correlate every pair of tickers over the last `lookback` daily returns."""
+    check_settings(lookback, recent, min_periods)
     returns = daily_returns(closes).iloc[1:]  # drop the leading all-NaN row
     if len(returns) < lookback:
         raise ValueError(f"need {lookback} daily returns, got {len(returns)}")
@@ -175,18 +180,25 @@ def select_pairs(
     min_abs_corr: float | None = 0.0,
     stable_only: bool = False,
     top: int | None = None,
+    min_prior: float = 0.0,
 ) -> pd.DataFrame:
     """Keep pairs with `corr <= -min_abs_corr` (all of them when `min_abs_corr`
-    is None), only the stable ones if asked, at most `top`, numbered 1..K."""
+    is None), only the stable ones if asked, only those whose prior-window
+    correlation reaches `min_prior` in magnitude if asked, at most `top`,
+    numbered 1..K."""
     if top is not None and top < 1:
         raise ValueError("top must be at least 1")
     if min_abs_corr is not None and not 0.0 <= min_abs_corr <= 1.0:
         raise ValueError("min_abs_corr must be between 0 and 1")
+    if not 0.0 <= min_prior <= 1.0:
+        raise ValueError("min_prior must be between 0 and 1")
     kept = pairs
     if min_abs_corr is not None:
         kept = kept[kept["corr"] <= -min_abs_corr]
     if stable_only:
         kept = kept[kept["stable"]]
+    if min_prior:
+        kept = kept[kept["stable"] & (kept["corr_prior"].abs() >= min_prior)]
     kept = kept.head(top).copy()
     kept.insert(0, "rank", range(1, len(kept) + 1))
     return kept.reset_index(drop=True)[REPORT_COLUMNS]
