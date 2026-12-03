@@ -10,3 +10,13 @@ reliability statistics in the terminal and in a CSV.
 [docs/work/README.md](docs/work/README.md).
 
 Nothing here is investment advice.
+
+## Data sources
+
+- **Wikipedia, [List of S&P 500 companies](https://en.wikipedia.org/wiki/List_of_S%26P_500_companies)**
+  (plain `GET`, no auth). Fetched once per run with a descriptive `User-Agent`,
+  as Wikipedia's user-agent policy asks. The table is cached at `data/sp500.csv`
+  (gitignored) and reused on later runs; `--refresh-universe` fetches it again.
+  When Wikipedia is unreachable or its layout changes, the tool falls back to
+  the committed snapshot `universe/sp500.txt` and warns with its fetch date.
+  Share classes are converted to Yahoo's format (`BRK.B` becomes `BRK-B`).
