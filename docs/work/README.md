@@ -12,7 +12,7 @@ writes it to a CSV.
 | [US-002](items/US-002.md) | Download recent daily adjusted prices for the universe | 3 | Done |
 | [US-003](items/US-003.md) | Rank inverse pairs by return correlation | 5 | Done |
 | [US-004](items/US-004.md) | Print the ranked table and export it to CSV | 3 | Done |
-| [US-005](items/US-005.md) | Run the full scan from the command line with configurable options | 3 | Ready |
+| [US-005](items/US-005.md) | Run the full scan from the command line with configurable options | 3 | Done |
 
 ## Epics / icebox
 
