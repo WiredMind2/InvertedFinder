@@ -84,8 +84,9 @@ def _read_snapshot() -> list[str]:
 def load_sp500(refresh: bool = False) -> list[str]:
     """S&P 500 symbols as Yahoo tickers: cache, else Wikipedia, else the snapshot."""
     if config.SP500_CACHE.exists() and not refresh:
-        cached = pd.read_csv(config.SP500_CACHE, dtype=str)
-        return [to_yahoo_symbol(s) for s in cached["Symbol"]]
+        cached = _cached_symbols()
+        if cached is not None:
+            return cached
     try:
         table = fetch_sp500_table()
     except Exception as error:
@@ -96,6 +97,19 @@ def load_sp500(refresh: bool = False) -> list[str]:
         )
         return _read_snapshot()
     return [to_yahoo_symbol(s) for s in table["Symbol"]]
+
+
+def _cached_symbols() -> list[str] | None:
+    """Symbols from the cached table, or None when the cache is unusable."""
+    try:
+        cached = pd.read_csv(config.SP500_CACHE, dtype=str)
+        return [to_yahoo_symbol(s) for s in cached["Symbol"]]
+    except Exception as error:  # a truncated or hand-edited cache is disposable
+        warnings.warn(
+            f"ignored the damaged S&P 500 cache {config.SP500_CACHE} ({type(error).__name__}: "
+            f"{error}); fetching the list again"
+        )
+        return None
 
 
 def _add(tickers: list[str], token: str) -> None:

@@ -4,12 +4,17 @@ import argparse
 import sys
 import warnings
 from datetime import date, timedelta
+from pathlib import Path
 
-from . import analytics, provider, report, universe
+import pandas as pd
+
+from . import analytics, config, provider, report, universe
 from .provider import PriceDownloadError
 
 CALENDAR_DAYS_PER_RETURN = 1.6  # trading days to calendar days, holidays included
-DEFAULT_OUT = "data/inverse_pairs.csv"
+DEFAULT_OUT = config.DATA_DIR / "inverse_pairs.csv"
+MARKET_TZ = "America/New_York"
+MARKET_CLOSE_HOUR = 16
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -65,7 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="keep only pairs also negatively correlated in the window before",
     )
     parser.add_argument(
-        "--out", default=DEFAULT_OUT, help="CSV output path"
+        "--out",
+        default=argparse.SUPPRESS,
+        help="CSV output path (default: data/inverse_pairs.csv in the project folder)",
     )
     return parser
 
@@ -77,9 +84,24 @@ def fetch_window(lookback: int, today: date | None = None) -> tuple[str, str]:
     return str(today - timedelta(days=days)), str(today + timedelta(days=1))
 
 
+def intraday_note(closes: pd.DataFrame, now=None) -> str:
+    """A note when the last bar is today's and the US session has not closed."""
+    now = now or pd.Timestamp.now(tz=MARKET_TZ)
+    if closes.index[-1].date() == now.date() and now.hour < MARKET_CLOSE_HOUR:
+        return "; last bar is today's, still forming"
+    return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    warnings.showwarning = _print_warning
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")
+        warnings.showwarning = _print_warning
+        return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
+    out = Path(getattr(args, "out", None) or DEFAULT_OUT)
     try:
         tickers = _universe(args)
         closes, missing = provider.fetch_closes(tickers, *fetch_window(args.lookback))
@@ -106,10 +128,11 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Prices: {closes.index[0]:%Y-%m-%d} to {closes.index[-1]:%Y-%m-%d}, "
             f"{len(closes)} trading days (Yahoo daily adjusted closes)"
+            f"{intraday_note(closes)}"
         )
         print(report.format_table(selected, args.recent))
-        report.write_csv(selected, args.out)
-        for line in report.summary_lines(ranking, selected, qualifying, args.out):
+        report.write_csv(selected, out)
+        for line in report.summary_lines(ranking, selected, qualifying, out):
             print(line)
     except (PriceDownloadError, OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)

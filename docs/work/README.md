@@ -31,6 +31,10 @@ writes it to a CSV.
   already works through `--tickers` / `--universe FILE`.
 - **Same-day price cache** (icebox): store closes per run date so reruns and
   checks do not refetch from Yahoo; must handle the partial intraday bar.
+- **Robustness to fat tails** (icebox): Spearman or winsorized returns per
+  pair, so one earnings jump cannot drive a correlation and its p-value.
+- **Control over the forming bar** (icebox): an `--end DATE` option, and an
+  option to drop today's bar while the US session is open.
 
 ## Archive
 

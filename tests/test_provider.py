@@ -1,3 +1,5 @@
+import logging
+
 import pandas as pd
 import pytest
 from yfinance.exceptions import YFRateLimitError
@@ -5,6 +7,8 @@ from yfinance.exceptions import YFRateLimitError
 from inverted_finder import provider
 
 DATES = pd.to_datetime(["2026-11-02", "2026-11-03", "2026-11-04"])
+RATE_LIMITED = ["['AAPL']: YFRateLimitError('Too Many Requests. Rate limited. Try after a while.')"]
+UNKNOWN = ["1 Failed download:", "['NOPE_XYZ']: possibly delisted; no timezone found"]
 
 
 def _yf_frame(closes: dict, dates=DATES) -> pd.DataFrame:
@@ -17,27 +21,39 @@ def _yf_frame(closes: dict, dates=DATES) -> pd.DataFrame:
     return frame
 
 
-@pytest.fixture(autouse=True)
-def _yfinance_never_called(monkeypatch):
-    """Every test swaps `provider._download`; a stray real call must fail."""
-
-    def _blocked(*args, **kwargs):
-        raise RuntimeError("real yfinance download attempted in a test")
-
-    monkeypatch.setattr(provider.yf, "download", _blocked)
-
-
 def _recording_sleep():
     sleeps = []
     return sleeps, sleeps.append
 
 
+def _serve(frames: list, errors: list | None = None):
+    """Patch target for `provider._download`: returns each frame in turn (the
+    last one repeats) with the errors yfinance would have logged."""
+    calls = []
+    errors = errors or [[] for _ in frames]
+
+    def fake_download(tickers, start, end):
+        calls.append(list(tickers))
+        index = min(len(calls) - 1, len(frames) - 1)
+        return frames[index], errors[index]
+
+    return calls, fake_download
+
+
+def _no_sleep(*args, **kwargs):
+    pass
+
+
+# --- shape of the result ----------------------------------------------------
+
 def test_fetch_closes_returns_wide_close_frame(monkeypatch):
     frame = _yf_frame({"MSFT": [100.0, 101.0, 102.0], "AAPL": [200.0, 201.0, 202.0]})
-    monkeypatch.setattr(provider, "_download", lambda *a, **k: frame)
+    calls, fake = _serve([frame])
+    monkeypatch.setattr(provider, "_download", fake)
 
     closes, missing = provider.fetch_closes(["AAPL", "MSFT"], "2026-11-01", "2026-11-05")
 
+    assert calls == [["AAPL", "MSFT"]]
     assert list(closes.columns) == ["AAPL", "MSFT"]
     assert not isinstance(closes.columns, pd.MultiIndex)
     assert isinstance(closes.index, pd.DatetimeIndex)
@@ -62,20 +78,25 @@ def test_fetch_closes_passes_adjustment_settings(monkeypatch):
     assert seen["end"] == "2026-11-05"
 
 
-def test_fetch_closes_drops_unknown_tickers(monkeypatch):
-    # As observed live: an unknown symbol gets no Close column at all.
-    frame = _yf_frame({"AAPL": [1.0, 2.0, 3.0]})
-    monkeypatch.setattr(provider, "_download", lambda *a, **k: frame)
+def test_fetch_closes_drops_unknown_tickers_without_retrying(monkeypatch):
+    # As observed live: an unknown symbol gets no Close column at all, and
+    # yfinance only logs the reason instead of raising.
+    calls, fake = _serve([_yf_frame({"AAPL": [1.0, 2.0, 3.0]})], [UNKNOWN])
+    monkeypatch.setattr(provider, "_download", fake)
+    sleeps, sleep = _recording_sleep()
 
-    closes, missing = provider.fetch_closes(["AAPL", "NOPE_XYZ"], "2026-11-01", "2026-11-05")
+    closes, missing = provider.fetch_closes(["AAPL", "NOPE_XYZ"], "2026-11-01", "2026-11-05", sleep=sleep)
 
     assert list(closes.columns) == ["AAPL"]
     assert missing == ["NOPE_XYZ"]
+    assert len(calls) == 1
+    assert sleeps == []
 
 
 def test_fetch_closes_drops_all_nan_tickers(monkeypatch):
     frame = _yf_frame({"AAPL": [1.0, 2.0, 3.0], "HALT": [float("nan")] * 3})
-    monkeypatch.setattr(provider, "_download", lambda *a, **k: frame)
+    _, fake = _serve([frame])
+    monkeypatch.setattr(provider, "_download", fake)
 
     closes, missing = provider.fetch_closes(["HALT", "AAPL"], "2026-11-01", "2026-11-05")
 
@@ -85,7 +106,8 @@ def test_fetch_closes_drops_all_nan_tickers(monkeypatch):
 
 def test_fetch_closes_keeps_tickers_with_partial_history(monkeypatch):
     frame = _yf_frame({"IPO": [float("nan"), 10.0, 11.0], "AAPL": [1.0, 2.0, 3.0]})
-    monkeypatch.setattr(provider, "_download", lambda *a, **k: frame)
+    _, fake = _serve([frame])
+    monkeypatch.setattr(provider, "_download", fake)
 
     closes, missing = provider.fetch_closes(["AAPL", "IPO"], "2026-11-01", "2026-11-05")
 
@@ -98,7 +120,8 @@ def test_fetch_closes_handles_flat_single_ticker_frame(monkeypatch):
         {"Open": [1.0, 2.0, 3.0], "Close": [1.5, 2.5, 3.5], "Volume": [10, 10, 10]},
         index=DATES,
     )
-    monkeypatch.setattr(provider, "_download", lambda *a, **k: frame)
+    _, fake = _serve([frame])
+    monkeypatch.setattr(provider, "_download", fake)
 
     closes, missing = provider.fetch_closes(["AAPL"], "2026-11-01", "2026-11-05")
 
@@ -107,55 +130,151 @@ def test_fetch_closes_handles_flat_single_ticker_frame(monkeypatch):
     assert missing == []
 
 
-def test_fetch_closes_retries_transient_failures(monkeypatch):
-    attempts = []
+# --- rate limits: yfinance logs them instead of raising ---------------------
+
+def test_download_captures_the_errors_yfinance_logs(monkeypatch, capsys):
+    handlers_before = list(logging.getLogger("yfinance").handlers)
+
+    def fake_yf_download(tickers, **kwargs):
+        logging.getLogger("yfinance").error("['AAPL']: YFRateLimitError('Too Many Requests.')")
+        return _yf_frame({"AAPL": [1.0, 2.0, 3.0]})
+
+    monkeypatch.setattr(provider.yf, "download", fake_yf_download)
+
+    frame, errors = provider._download(["AAPL"], "2026-11-01", "2026-11-05")
+
+    assert errors == ["['AAPL']: YFRateLimitError('Too Many Requests.')"]
+    assert "AAPL" in frame["Close"].columns
+    assert logging.getLogger("yfinance").handlers == handlers_before
+    # Attaching the capture must not silence what yfinance prints for failed symbols.
+    assert capsys.readouterr().err == "['AAPL']: YFRateLimitError('Too Many Requests.')\n"
+
+
+def test_rate_limited_tickers_are_retried_and_recovered(monkeypatch):
+    good = _yf_frame({"AAPL": [1.0, 2.0, 3.0], "MSFT": [5.0, 5.5, 6.0]})
+    calls, fake = _serve([_yf_frame({"MSFT": [5.0, 5.5, 6.0]}), _yf_frame({"AAPL": [1.0, 2.0, 3.0]})], [RATE_LIMITED, []])
+    monkeypatch.setattr(provider, "_download", fake)
+    sleeps, sleep = _recording_sleep()
+
+    closes, missing = provider.fetch_closes(["AAPL", "MSFT"], "2026-11-01", "2026-11-05", sleep=sleep)
+
+    assert calls == [["AAPL", "MSFT"], ["AAPL"]]
+    assert sleeps == [2.0]
+    assert list(closes.columns) == ["AAPL", "MSFT"]
+    assert closes["AAPL"].tolist() == [1.0, 2.0, 3.0]
+    assert missing == []
+
+
+def test_every_ticker_rate_limited_then_recovered(monkeypatch):
+    calls, fake = _serve([pd.DataFrame(), _yf_frame({"AAPL": [1.0, 2.0, 3.0]})], [RATE_LIMITED, []])
+    monkeypatch.setattr(provider, "_download", fake)
+
+    closes, missing = provider.fetch_closes(["AAPL"], "2026-11-01", "2026-11-05", sleep=_no_sleep)
+
+    assert len(calls) == 2
+    assert isinstance(closes.index, pd.DatetimeIndex)
+    assert closes["AAPL"].tolist() == [1.0, 2.0, 3.0]
+    assert missing == []
+
+
+def test_rate_limited_ticker_still_missing_after_all_attempts_warns(monkeypatch):
+    good = _yf_frame({"MSFT": [5.0, 5.5, 6.0]})
+    calls, fake = _serve([good], [RATE_LIMITED])
+    monkeypatch.setattr(provider, "_download", fake)
+    sleeps, sleep = _recording_sleep()
+
+    with pytest.warns(UserWarning, match="Yahoo rate limit: 1 tickers still without data after 3 attempts"):
+        closes, missing = provider.fetch_closes(
+            ["AAPL", "MSFT"], "2026-11-01", "2026-11-05", max_attempts=3, sleep=sleep
+        )
+
+    assert calls == [["AAPL", "MSFT"], ["AAPL"], ["AAPL"]]
+    assert sleeps == [2.0, 4.0]
+    assert list(closes.columns) == ["MSFT"]
+    assert missing == ["AAPL"]
+
+
+def test_rate_limit_on_every_ticker_raises_a_clear_error(monkeypatch):
+    calls, fake = _serve([pd.DataFrame()], [RATE_LIMITED])
+    monkeypatch.setattr(provider, "_download", fake)
+
+    with pytest.raises(provider.PriceDownloadError, match="rate-limited the download: all 2 tickers missing after 3 attempts"):
+        provider.fetch_closes(["AAPL", "MSFT"], "2026-11-01", "2026-11-05", max_attempts=3, sleep=_no_sleep)
+    assert len(calls) == 3
+
+
+def test_a_raising_retry_round_counts_as_failed(monkeypatch):
+    # First download rate-limited, the retry itself raises, the next one works.
+    calls = []
+    frames = [_yf_frame({"MSFT": [5.0, 5.5, 6.0]}), None, _yf_frame({"AAPL": [1.0, 2.0, 3.0]})]
+
+    def fake_download(tickers, start, end):
+        calls.append(list(tickers))
+        frame = frames[min(len(calls) - 1, len(frames) - 1)]
+        if frame is None:
+            raise ConnectionError("socket closed")
+        return frame, RATE_LIMITED if len(calls) == 1 else []
+
+    monkeypatch.setattr(provider, "_download", fake_download)
+
+    closes, missing = provider.fetch_closes(["AAPL", "MSFT"], "2026-11-01", "2026-11-05", sleep=_no_sleep)
+
+    assert calls == [["AAPL", "MSFT"], ["AAPL"], ["AAPL"]]
+    assert list(closes.columns) == ["AAPL", "MSFT"]
+    assert missing == []
+
+
+# --- exceptions that do escape, and empty results ---------------------------
+
+def test_fetch_closes_retries_when_the_call_itself_raises(monkeypatch):
+    calls = []
     good = _yf_frame({"AAPL": [1.0, 2.0, 3.0]})
 
-    def flaky(*a, **k):
-        attempts.append(1)
-        if len(attempts) < 3:
+    def flaky(tickers, start, end):
+        calls.append(list(tickers))
+        if len(calls) < 3:
             raise YFRateLimitError("rate limited")
-        return good
+        return good, []
 
     monkeypatch.setattr(provider, "_download", flaky)
     sleeps, sleep = _recording_sleep()
 
     closes, missing = provider.fetch_closes(["AAPL"], "2026-11-01", "2026-11-05", sleep=sleep)
 
-    assert len(attempts) == 3
+    assert len(calls) == 3
     assert sleeps == [2.0, 4.0]
     assert list(closes.columns) == ["AAPL"]
     assert missing == []
 
 
 def test_fetch_closes_gives_up_after_max_attempts(monkeypatch):
-    attempts = []
+    calls = []
 
-    def always_failing(*a, **k):
-        attempts.append(1)
+    def always_failing(tickers, start, end):
+        calls.append(list(tickers))
         raise ConnectionError("boom")
 
     monkeypatch.setattr(provider, "_download", always_failing)
     sleeps, sleep = _recording_sleep()
 
     with pytest.raises(provider.PriceDownloadError, match="after 3 attempts: boom"):
-        provider.fetch_closes(
-            ["AAPL"], "2026-11-01", "2026-11-05", max_attempts=3, sleep=sleep
-        )
-    assert len(attempts) == 3
+        provider.fetch_closes(["AAPL"], "2026-11-01", "2026-11-05", max_attempts=3, sleep=sleep)
+    assert len(calls) == 3
     assert sleeps == [2.0, 4.0]
 
 
 def test_fetch_closes_raises_when_every_ticker_is_empty(monkeypatch):
     frame = _yf_frame({"A": [float("nan")] * 3, "B": [float("nan")] * 3})
-    monkeypatch.setattr(provider, "_download", lambda *a, **k: frame)
+    _, fake = _serve([frame], [UNKNOWN])
+    monkeypatch.setattr(provider, "_download", fake)
 
     with pytest.raises(provider.PriceDownloadError, match="no prices for any of the 2"):
         provider.fetch_closes(["A", "B"], "2026-11-01", "2026-11-05")
 
 
 def test_fetch_closes_raises_on_empty_frame(monkeypatch):
-    monkeypatch.setattr(provider, "_download", lambda *a, **k: pd.DataFrame())
+    _, fake = _serve([pd.DataFrame()], [UNKNOWN])
+    monkeypatch.setattr(provider, "_download", fake)
 
     with pytest.raises(provider.PriceDownloadError, match="no prices"):
         provider.fetch_closes(["A"], "2026-11-01", "2026-11-05")
@@ -165,7 +284,8 @@ def test_fetch_closes_raises_on_unknown_layout(monkeypatch):
     columns = pd.MultiIndex.from_tuples([("OnlyOpen", "AAPL")], names=["Price", "Ticker"])
     frame = pd.DataFrame({"x": [1.0, 2.0, 3.0]}, index=DATES)
     frame.columns = columns
-    monkeypatch.setattr(provider, "_download", lambda *a, **k: frame)
+    _, fake = _serve([frame])
+    monkeypatch.setattr(provider, "_download", fake)
 
     with pytest.raises(provider.PriceDownloadError, match="unexpected yfinance layout"):
         provider.fetch_closes(["AAPL"], "2026-11-01", "2026-11-05")

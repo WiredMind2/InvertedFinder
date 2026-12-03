@@ -66,20 +66,45 @@ def summary_lines(
     qualifying: int,
     out_path=None,
 ) -> list[str]:
-    """Footer: what was tested, the Sidak bar, the window, and what is shown."""
+    """Footer: what was tested, the Sidak bar, the windows, and what is shown."""
     pairs = ranking.pairs
-    excluded = f"; excluded, too few returns in the window: {', '.join(ranking.excluded)}" if ranking.excluded else ""
+    tested = f"Pairs tested: {ranking.pairs_tested:,} across {ranking.retained} tickers"
+    if ranking.pairs_untested:
+        tested += f"; {ranking.pairs_untested:,} skipped, too little overlap"
+    if ranking.excluded:
+        tested += f"; excluded, too few returns in the window: {', '.join(ranking.excluded)}"
+    if ranking.pairs_tested:
+        sidak = (
+            f"Sidak threshold for {ranking.pairs_tested:,} tests: p < "
+            f"{ranking.sidak_alpha:.2e} (about |corr| >= {ranking.sidak_min_abs_corr:.3f} "
+            "at the typical overlap)"
+        )
+    else:
+        sidak = "Sidak threshold: n/a, no pair could be tested"
+    if ranking.prior_start is None:
+        prior = "Prior window for stab: none, not enough history"
+    else:
+        shorter = (
+            f", shorter than the ranking window"
+            if ranking.prior_returns < ranking.window_returns
+            else ""
+        )
+        prior = (
+            f"Prior window for stab: {ranking.prior_start:%Y-%m-%d} to "
+            f"{ranking.prior_end:%Y-%m-%d} ({ranking.prior_returns} daily returns{shorter})"
+        )
     median = "n/a" if pd.isna(ranking.median_corr) else f"{ranking.median_corr:+.3f}"
     shown = f"Showing {len(selected):,} of {qualifying:,} qualifying pairs"
     if out_path is not None:
         shown += f"; CSV written to {out_path}"
     return [
-        f"Pairs tested: {ranking.pairs_tested:,} across {ranking.retained} tickers{excluded}",
+        tested,
         f"Median pairwise correlation: {median}; negative: {(pairs['corr'] < 0).sum():,}; "
         f"stable: {int(pairs['stable'].sum()):,}",
-        f"Sidak threshold for {ranking.pairs_tested:,} tests: p < {ranking.sidak_alpha:.2e} "
-        f"(about |corr| >= {ranking.sidak_min_abs_corr:.3f} at the typical overlap)",
-        f"Ranking window: {ranking.window_start:%Y-%m-%d} to {ranking.window_end:%Y-%m-%d}",
+        sidak,
+        f"Ranking window: {ranking.window_start:%Y-%m-%d} to {ranking.window_end:%Y-%m-%d} "
+        f"({ranking.window_returns} daily returns)",
+        prior,
         shown,
     ]
 

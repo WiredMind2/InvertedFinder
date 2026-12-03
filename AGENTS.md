@@ -24,11 +24,17 @@ table and writes a CSV. Python CLI, no API key.
   unit-tested; network code (`provider.fetch_closes`, the Wikipedia fetch in
   `universe.py`) is a thin wrapper. Tests never touch the network.
 - Yahoo: daily bars via yfinance with `auto_adjust=True`, so `Close` is
-  split/dividend-adjusted. Symbols Yahoo does not know come back as all-NaN
-  columns and are dropped and reported. Unofficial endpoint: it can rate-limit
-  or change without notice.
-- The Wikipedia S&P 500 list needs a descriptive `User-Agent`; the offline
-  fallback is the dated snapshot `universe/sp500.txt`.
+  split/dividend-adjusted. yfinance logs per-symbol failures instead of
+  raising them: a symbol Yahoo does not know comes back as an all-NaN or
+  absent column and is reported as missing, not retried. A rate limit is
+  detected from the reasons yfinance logs and only then retried. Unofficial
+  endpoint: it can change without notice.
+- The Wikipedia S&P 500 list needs a descriptive `User-Agent`; a damaged
+  cache or a failed download falls back to the dated snapshot
+  `universe/sp500.txt`.
+- Tests stay offline by construction: `tests/conftest.py` blocks Python
+  sockets and replaces `yfinance.download` and `requests.get` with raising
+  stubs. A test that needs one patches its own fake.
 - Results are statistics, not advice. With ~125k pairs the most negative sample
   correlations are mostly noise: read `significant_sidak` and `stable` before
   acting.

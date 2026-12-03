@@ -2,6 +2,7 @@ from dataclasses import replace
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from helpers import gbm_returns, make_closes
 from inverted_finder import analytics, report
@@ -12,15 +13,15 @@ def _row(**overrides) -> pd.DataFrame:
         "rank": 1,
         "ticker_a": "BRO",
         "ticker_b": "KEYS",
-        "corr": -0.6961,
-        "corr_prior": -0.1562,
+        "corr": -0.6956305447781145,
+        "corr_prior": -0.15581996147617175,
         "stable": True,
         "n": 126,
-        "t_stat": -10.7829,
-        "p_value": 1.2e-24,
+        "t_stat": -10.78259608427128,
+        "p_value": 1.5767933846635425e-19,
         "significant_sidak": True,
-        "corr_first_half": -0.7467,
-        "corr_second_half": -0.6621,
+        "corr_first_half": -0.7472541272069344,
+        "corr_second_half": -0.6620067820110789,
         "ret_a_recent": -0.0362,
         "ret_b_recent": 0.1317,
     }
@@ -57,7 +58,7 @@ def test_table_formats_values():
 
     row = text.splitlines()[2].split()
     assert row == [
-        "1", "BRO", "KEYS", "-0.696", "-0.156", "yes", "126", "-10.78", "1.2e-24",
+        "1", "BRO", "KEYS", "-0.696", "-0.156", "yes", "126", "-10.78", "1.6e-19",
         "yes", "-0.747", "-0.662", "-3.6%", "+13.2%",
     ]
 
@@ -105,7 +106,7 @@ def test_table_says_so_when_no_pair_qualifies():
 
 # --- summary footer ---------------------------------------------------------
 
-def test_summary_states_pairs_tested_and_sidak_threshold():
+def test_summary_states_pairs_tested_windows_and_sidak_threshold():
     ranking, selected = _sample()
 
     lines = report.summary_lines(ranking, selected, qualifying=9, out_path="data/x.csv")
@@ -113,18 +114,49 @@ def test_summary_states_pairs_tested_and_sidak_threshold():
     assert lines[0] == "Pairs tested: 10 across 5 tickers"
     assert lines[2].startswith(f"Sidak threshold for 10 tests: p < {ranking.sidak_alpha:.2e}")
     assert f"|corr| >= {ranking.sidak_min_abs_corr:.3f}" in lines[2]
-    assert lines[3] == f"Ranking window: {ranking.window_start:%Y-%m-%d} to {ranking.window_end:%Y-%m-%d}"
-    assert lines[4] == "Showing 4 of 9 qualifying pairs; CSV written to data/x.csv"
+    assert lines[3] == (
+        f"Ranking window: {ranking.window_start:%Y-%m-%d} to {ranking.window_end:%Y-%m-%d} (60 daily returns)"
+    )
+    assert lines[4] == (
+        f"Prior window for stab: {ranking.prior_start:%Y-%m-%d} to {ranking.prior_end:%Y-%m-%d} (60 daily returns)"
+    )
+    assert lines[5] == "Showing 4 of 9 qualifying pairs; CSV written to data/x.csv"
 
 
-def test_summary_lists_excluded_tickers():
+def test_summary_lists_excluded_and_skipped():
     ranking, selected = _sample()
-    ranking = replace(ranking, excluded=["AES", "VYLR"])
+    ranking = replace(ranking, excluded=["AES", "VYLR"], pairs_untested=7)
 
     lines = report.summary_lines(ranking, selected, qualifying=9)
 
-    assert lines[0].endswith("; excluded, too few returns in the window: AES, VYLR")
-    assert lines[4] == "Showing 4 of 9 qualifying pairs"
+    assert lines[0] == (
+        "Pairs tested: 10 across 5 tickers; 7 skipped, too little overlap; "
+        "excluded, too few returns in the window: AES, VYLR"
+    )
+    assert lines[5] == "Showing 4 of 9 qualifying pairs"
+
+
+def test_summary_without_tested_pairs_says_so():
+    ranking, _ = _sample()
+    ranking = replace(ranking, pairs_tested=0, sidak_alpha=0.05, sidak_min_abs_corr=float("nan"))
+    empty = pd.DataFrame(columns=analytics.REPORT_COLUMNS)
+
+    lines = report.summary_lines(ranking, empty, qualifying=0)
+
+    assert lines[2] == "Sidak threshold: n/a, no pair could be tested"
+    assert "nan" not in "\n".join(lines)
+
+
+def test_summary_explains_a_short_or_missing_prior_window():
+    ranking, selected = _sample()
+
+    shorter = report.summary_lines(replace(ranking, prior_returns=40), selected, qualifying=9)
+    assert shorter[4].endswith("(40 daily returns, shorter than the ranking window)")
+
+    none = report.summary_lines(
+        replace(ranking, prior_start=None, prior_end=None, prior_returns=0), selected, qualifying=9
+    )
+    assert none[4] == "Prior window for stab: none, not enough history"
 
 
 # --- CSV --------------------------------------------------------------------
@@ -153,8 +185,8 @@ def test_write_csv_keeps_full_precision(tmp_path):
     report.write_csv(_row(), path)
     back = pd.read_csv(path)
 
-    assert back["corr"].iloc[0] == -0.6961
-    assert back["p_value"].iloc[0] == 1.2e-24
+    assert back["corr"].iloc[0] == pytest.approx(-0.6956305447781145)
+    assert back["p_value"].iloc[0] == pytest.approx(1.5767933846635425e-19)
 
 
 def test_write_csv_empty_writes_header_only(tmp_path):

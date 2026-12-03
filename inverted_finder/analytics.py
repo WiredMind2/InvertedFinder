@@ -43,10 +43,15 @@ class PairRanking:
     retained: int  # tickers with at least `min_periods` returns in the window
     excluded: list[str]  # tickers without
     pairs_tested: int  # pairs with a computable correlation, before any filter
+    pairs_untested: int  # retained pairs whose overlap fell below `min_periods`
     sidak_alpha: float  # per-pair significance level after Sidak correction
     sidak_min_abs_corr: float  # |corr| needed to pass it at the typical overlap
     window_start: pd.Timestamp
     window_end: pd.Timestamp
+    window_returns: int  # return rows in the ranking window
+    prior_start: pd.Timestamp | None  # out-of-sample window, None without history
+    prior_end: pd.Timestamp | None
+    prior_returns: int  # return rows in the prior window, at most `lookback`
     median_corr: float
 
 
@@ -73,14 +78,25 @@ def rank_inverse_pairs(
     alpha: float = ALPHA,
 ) -> PairRanking:
     """Correlate every pair of tickers over the last `lookback` daily returns."""
+    if lookback < 1:
+        raise ValueError("lookback must be at least 1")
+    if recent < 1:
+        raise ValueError("recent must be at least 1")
     if min_periods < 3:
         raise ValueError("min_periods must be at least 3")
+    if min_periods > lookback:
+        raise ValueError(
+            f"min_periods ({min_periods}) cannot exceed lookback ({lookback})"
+        )
     returns = daily_returns(closes).iloc[1:]  # drop the leading all-NaN row
     if len(returns) < lookback:
         raise ValueError(f"need {lookback} daily returns, got {len(returns)}")
 
     window = returns.iloc[-lookback:]
     prior = returns.iloc[-2 * lookback : -lookback]
+    prior_start = prior.index[0] if len(prior) else None
+    prior_end = prior.index[-1] if len(prior) else None
+    prior_returns = len(prior)
     kept = sorted(t for t in closes.columns if window[t].notna().sum() >= min_periods)
     excluded = [t for t in closes.columns if t not in kept]
     if len(kept) < 2:
@@ -141,10 +157,15 @@ def rank_inverse_pairs(
         retained=len(tickers),
         excluded=excluded,
         pairs_tested=pairs_tested,
+        pairs_untested=len(i) - pairs_tested,
         sidak_alpha=sidak_alpha,
         sidak_min_abs_corr=sidak_min_abs_corr,
         window_start=window.index[0],
         window_end=window.index[-1],
+        window_returns=len(window),
+        prior_start=prior_start,
+        prior_end=prior_end,
+        prior_returns=prior_returns,
         median_corr=median_corr,
     )
 
@@ -159,6 +180,8 @@ def select_pairs(
     is None), only the stable ones if asked, at most `top`, numbered 1..K."""
     if top is not None and top < 1:
         raise ValueError("top must be at least 1")
+    if min_abs_corr is not None and not 0.0 <= min_abs_corr <= 1.0:
+        raise ValueError("min_abs_corr must be between 0 and 1")
     kept = pairs
     if min_abs_corr is not None:
         kept = kept[kept["corr"] <= -min_abs_corr]

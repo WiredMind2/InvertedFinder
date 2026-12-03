@@ -299,6 +299,63 @@ def test_window_dates_bound_the_ranking_window():
     assert ranking.window_end == closes.index[-1]
 
 
+def test_pairs_with_too_little_overlap_are_counted_not_tested():
+    closes = make_closes(_independent(1))
+    early = closes["T0"].to_numpy() * 1.1
+    early[-(L - 35):] = np.nan  # valid for the first 35 rows of the window
+    late = np.full(len(closes), np.nan)
+    late[-(L - 30 + 1):] = 100.0 * np.cumprod(1.0 + np.concatenate([[0.0], gbm_returns(5, L - 30)]))
+    closes["EARLY"], closes["LATE"] = early, late
+
+    ranking = analytics.rank_inverse_pairs(closes, lookback=L, min_periods=30)
+
+    assert ranking.retained == 3
+    assert ranking.pairs_tested == 2
+    assert ranking.pairs_untested == 1  # EARLY/LATE overlap on 5 rows only
+    seen = {frozenset(pair) for pair in zip(ranking.pairs["ticker_a"], ranking.pairs["ticker_b"])}
+    assert seen == {frozenset(("EARLY", "T0")), frozenset(("LATE", "T0"))}
+
+
+def test_prior_window_bounds_are_reported():
+    closes = make_closes(_independent(3))
+    returns = analytics.daily_returns(closes).iloc[1:]
+
+    ranking = analytics.rank_inverse_pairs(closes, lookback=L, min_periods=30)
+
+    assert ranking.window_returns == L
+    assert ranking.window_start == returns.index[-L]
+    assert ranking.prior_returns == L
+    assert ranking.prior_start == returns.index[-2 * L]
+    assert ranking.prior_end == returns.index[-L - 1]
+
+    ten_more = make_closes({"A": gbm_returns(1, L + 10), "B": gbm_returns(2, L + 10)})
+    short = analytics.rank_inverse_pairs(ten_more, lookback=L, min_periods=30)
+    assert short.prior_returns == 10
+    assert short.prior_start is not None
+
+    exact = make_closes({"A": gbm_returns(1, L), "B": gbm_returns(2, L)})
+    none = analytics.rank_inverse_pairs(exact, lookback=L, min_periods=30)
+    assert none.prior_returns == 0
+    assert none.prior_start is None
+    assert none.prior_end is None
+
+
+def test_missing_latest_rows_affect_only_that_ticker():
+    closes = make_closes({"A": gbm_returns(1, N), "B": gbm_returns(2, N), "C": gbm_returns(3, N)})
+    closes.iloc[-3:, closes.columns.get_loc("B")] = np.nan
+
+    ranking = analytics.rank_inverse_pairs(closes, lookback=L, min_periods=30, recent=5)
+
+    full = _row(ranking.pairs, "A", "C")
+    assert full["n"] == L
+    assert not np.isnan(full["ret_a_recent"])
+    assert not np.isnan(full["ret_b_recent"])
+    halted = _row(ranking.pairs, "A", "B")
+    assert halted["n"] == L - 3  # the 3 missing prices, nothing before them
+    assert not np.isnan(halted["ret_a_recent"])
+    assert np.isnan(halted["ret_b_recent"])
+
+
 def test_rejects_unusable_inputs():
     single = make_closes({"A": gbm_returns(1, N)})
     with pytest.raises(ValueError, match="need 2 tickers"):
@@ -307,8 +364,21 @@ def test_rejects_unusable_inputs():
     with pytest.raises(ValueError, match="need 151 daily returns, got 150"):
         analytics.rank_inverse_pairs(make_closes(_independent(3)), lookback=N + 1)
 
+    closes = make_closes(_independent(3))
+    with pytest.raises(ValueError, match="lookback must be at least 1"):
+        analytics.rank_inverse_pairs(closes, lookback=0)
+    with pytest.raises(ValueError, match="recent must be at least 1"):
+        analytics.rank_inverse_pairs(closes, recent=0)
     with pytest.raises(ValueError, match="min_periods must be at least 3"):
-        analytics.rank_inverse_pairs(make_closes(_independent(3)), min_periods=2)
+        analytics.rank_inverse_pairs(closes, min_periods=2)
+    with pytest.raises(ValueError, match=r"min_periods \(40\) cannot exceed lookback \(30\)"):
+        analytics.rank_inverse_pairs(closes, lookback=30, min_periods=40)
 
     with pytest.raises(ValueError, match="top must be at least 1"):
         analytics.select_pairs(pd.DataFrame(), top=0)
+    with pytest.raises(ValueError, match="min_abs_corr must be between 0 and 1"):
+        analytics.select_pairs(pd.DataFrame(), min_abs_corr=1.5)
+    with pytest.raises(ValueError, match="min_abs_corr must be between 0 and 1"):
+        analytics.select_pairs(pd.DataFrame(), min_abs_corr=-0.2)
+    with pytest.raises(ValueError, match="min_abs_corr must be between 0 and 1"):
+        analytics.select_pairs(pd.DataFrame(), min_abs_corr=float("nan"))

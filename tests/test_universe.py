@@ -149,6 +149,37 @@ def test_load_sp500_falls_back_to_snapshot_when_download_fails(sp500_env, monkey
     assert not config.SP500_CACHE.exists()
 
 
+def test_damaged_cache_is_ignored_and_the_list_fetched_again(sp500_env, monkeypatch):
+    config.SP500_CACHE.write_text("Symbol,Security\n,Apple\n", encoding="utf-8")
+    monkeypatch.setattr(universe, "fetch_sp500_table", lambda: _constituent_table())
+
+    with pytest.warns(UserWarning, match="damaged S&P 500 cache"):
+        assert universe.load_sp500() == ["MMM", "BRK-B"]
+
+
+def test_cache_without_a_symbol_column_is_fetched_again(sp500_env, monkeypatch):
+    config.SP500_CACHE.write_text("Ticker,Security\nAAPL,Apple\n", encoding="utf-8")
+    monkeypatch.setattr(universe, "fetch_sp500_table", lambda: _constituent_table())
+
+    with pytest.warns(UserWarning, match="damaged S&P 500 cache"):
+        assert universe.load_sp500() == ["MMM", "BRK-B"]
+
+
+def test_damaged_cache_and_no_network_fall_back_to_snapshot(sp500_env, monkeypatch):
+    config.SP500_CACHE.write_text("garbage", encoding="utf-8")
+    config.SP500_SNAPSHOT.write_text("# fetched 2026-12-03 from x\nMMM\n", encoding="utf-8")
+
+    def failing_fetch():
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr(universe, "fetch_sp500_table", failing_fetch)
+    with pytest.warns(UserWarning) as recorded:
+        assert universe.load_sp500() == ["MMM"]
+    messages = [str(warning.message) for warning in recorded]
+    assert any("damaged S&P 500 cache" in message for message in messages)
+    assert any("snapshot from 2026-12-03" in message for message in messages)
+
+
 def test_committed_snapshot_is_usable(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SP500_CACHE", tmp_path / "no-cache.csv")
 

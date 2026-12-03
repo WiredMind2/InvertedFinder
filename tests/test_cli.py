@@ -6,13 +6,21 @@ import pandas as pd
 import pytest
 
 from helpers import gbm_returns, make_closes
-from inverted_finder import analytics, cli, provider, universe
+from inverted_finder import analytics, cli, config, provider, universe
 
 OUT = "pairs.csv"
 
 
 def _seed(ticker: str) -> int:
     return sum(map(ord, ticker))
+
+
+def _yf_shaped(closes: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
+    closes = closes.copy()
+    closes.columns = pd.MultiIndex.from_tuples(
+        [("Close", ticker) for ticker in tickers], names=["Price", "Ticker"]
+    )
+    return closes
 
 
 @pytest.fixture
@@ -30,10 +38,7 @@ def fake_market(monkeypatch):
             else:
                 returns[ticker] = gbm_returns(_seed(ticker), 400)
         closes = make_closes(returns, start=pd.Timestamp(start).strftime("%Y-%m-%d"))
-        closes.columns = pd.MultiIndex.from_tuples(
-            [("Close", ticker) for ticker in tickers], names=["Price", "Ticker"]
-        )
-        return closes
+        return _yf_shaped(closes, list(tickers)), []
 
     monkeypatch.setattr(provider, "_download", fake_download)
     return calls
@@ -61,15 +66,15 @@ def test_help_lists_every_option_with_defaults(capsys):
         cli.main(["--help"])
 
     assert exit_info.value.code == 0
-    text = capsys.readouterr().out
+    flat = " ".join(capsys.readouterr().out.split())  # help text wraps with the terminal width
     for option in [
         "--universe", "--tickers", "--refresh-universe", "--lookback", "--recent",
         "--top", "--min-periods", "--min-abs-corr", "--stable-only", "--out",
     ]:
-        assert option in text, option
-    assert re.search(r"--lookback LOOKBACK\s+daily returns in the ranking window \(default: 126\)", text)
-    assert re.search(r"--top TOP\s+pairs to print and write \(default: 25\)", text)
-    assert f"(default: {cli.DEFAULT_OUT})" in text
+        assert option in flat, option
+    assert "--lookback LOOKBACK daily returns in the ranking window (default: 126)" in flat
+    assert "--top TOP pairs to print and write (default: 25)" in flat
+    assert "(default: data/inverse_pairs.csv in the project folder)" in flat
 
 
 def test_fetch_window_covers_two_lookbacks():
@@ -119,9 +124,8 @@ def test_known_answer_pair_ranks_first(fake_market, no_sp500_download, tmp_path,
     assert first["corr"] <= -0.999999
     assert first["stable"]
     lines = stdout.splitlines()
-    # Universe line, Prices line, table header, ruler, then the first row.
-    assert lines[2].split()[:3] == ["#", "A", "B"]
-    assert lines[4].split()[:3] == ["1", "SH", "SPY"]
+    header_at = next(i for i, line in enumerate(lines) if line.split()[:3] == ["#", "A", "B"])
+    assert lines[header_at + 2].split()[:3] == ["1", "SH", "SPY"]
 
 
 def test_default_universe_is_the_sp500(fake_market, monkeypatch, tmp_path):
@@ -137,12 +141,21 @@ def test_default_universe_is_the_sp500(fake_market, monkeypatch, tmp_path):
     assert (tmp_path / OUT).exists()
 
 
+def test_default_out_lives_in_the_project_data_folder(fake_market, monkeypatch, tmp_path):
+    assert cli.DEFAULT_OUT == config.DATA_DIR / "inverse_pairs.csv"
+    assert cli.DEFAULT_OUT.is_absolute()
+    monkeypatch.setattr(cli, "DEFAULT_OUT", tmp_path / "default.csv")
+
+    assert cli.main(["--tickers", "SPY,SH"]) == 0
+
+    assert (tmp_path / "default.csv").exists()
+
+
 def test_refresh_universe_is_passed_through(fake_market, monkeypatch, tmp_path):
     loaded = []
     monkeypatch.setattr(universe, "load_sp500", lambda refresh=False: loaded.append(refresh) or ["AAPL", "MSFT", "XOM"])
-    monkeypatch.chdir(tmp_path)
 
-    assert cli.main(["--refresh-universe", "--out", OUT]) == 0
+    assert cli.main(["--refresh-universe", "--out", str(tmp_path / OUT)]) == 0
 
     assert loaded == [True]
 
@@ -200,10 +213,7 @@ def test_no_qualifying_pairs_prints_a_message_and_exits_zero(monkeypatch, tmp_pa
 
     def fake_download(tickers, start, end, **kwargs):
         closes = make_closes({t: same_everywhere for t in tickers}, start="2025-01-02")
-        closes.columns = pd.MultiIndex.from_tuples(
-            [("Close", ticker) for ticker in tickers], names=["Price", "Ticker"]
-        )
-        return closes
+        return _yf_shaped(closes, list(tickers)), []
 
     monkeypatch.setattr(provider, "_download", fake_download)
     out = tmp_path / OUT
@@ -214,6 +224,7 @@ def test_no_qualifying_pairs_prints_a_message_and_exits_zero(monkeypatch, tmp_pa
     assert code == 0
     assert "No pairs qualify with these settings." in stdout
     assert "Showing 0 of 0 qualifying pairs" in stdout
+    assert "Sidak threshold for 3 tests" in stdout  # pairs were tested, none qualify
     back = pd.read_csv(out)
     assert list(back.columns) == analytics.REPORT_COLUMNS
     assert back.empty
@@ -230,6 +241,18 @@ def test_missing_tickers_are_reported(monkeypatch, no_sp500_download, tmp_path, 
 
     stdout = capsys.readouterr().out
     assert "Universe: 2 of 3 tickers have prices (1 without data: NOPE)" in stdout
+
+
+def test_intraday_note_only_while_the_us_session_is_open():
+    closes = pd.DataFrame({"A": [1.0, 2.0]}, index=pd.to_datetime(["2026-12-02", "2026-12-03"]))
+
+    def at(clock: str):
+        return pd.Timestamp(f"2026-12-03 {clock}", tz="America/New_York")
+
+    assert cli.intraday_note(closes, now=at("14:00")) == "; last bar is today's, still forming"
+    assert cli.intraday_note(closes, now=at("17:00")) == ""
+    stale = pd.DataFrame({"A": [1.0]}, index=pd.to_datetime(["2026-12-02"]))
+    assert cli.intraday_note(stale, now=at("14:00")) == ""
 
 
 # --- failure paths ----------------------------------------------------------
@@ -268,18 +291,53 @@ def test_too_few_tickers_exits_non_zero(fake_market, capsys):
     assert err.splitlines() == ["error: need 2 tickers with 60 returns in the window, got 1"]
 
 
-def test_warnings_print_as_one_line(monkeypatch, fake_market, capsys, tmp_path):
+@pytest.mark.parametrize(
+    "option, message",
+    [
+        ("--lookback 0", "lookback must be at least 1"),
+        ("--recent 0", "recent must be at least 1"),
+        ("--min-periods 200", "min_periods (200) cannot exceed lookback (126)"),
+        ("--min-abs-corr 1.5", "min_abs_corr must be between 0 and 1"),
+    ],
+)
+def test_bad_parameters_exit_with_a_one_line_error(fake_market, capsys, option, message):
+    flag, value = option.split()
+
+    code = cli.main(["--tickers", "SPY,SH,AAPL", flag, value, "--out", OUT])
+
+    assert code == 1
+    assert capsys.readouterr().err.splitlines() == [f"error: {message}"]
+
+
+# --- warnings ---------------------------------------------------------------
+
+def test_warnings_print_as_one_line_and_the_hook_is_restored(monkeypatch, fake_market, capsys, tmp_path):
     def warning_load(refresh=False):
         warnings.warn("S&P 500 download failed (boom); using the committed snapshot from 2026-12-03")
         return ["AAPL", "MSFT"]
 
     monkeypatch.setattr(universe, "load_sp500", warning_load)
-    monkeypatch.setattr(warnings, "showwarning", warnings.showwarning)  # restored after the test
-    monkeypatch.chdir(tmp_path)
+    hook_before = warnings.showwarning
 
-    assert cli.main(["--out", OUT]) == 0
+    assert cli.main(["--out", str(tmp_path / OUT)]) == 0
 
     err = capsys.readouterr().err
     assert err.splitlines() == [
         "warning: S&P 500 download failed (boom); using the committed snapshot from 2026-12-03"
     ]
+    assert warnings.showwarning is hook_before
+
+
+def test_rate_limit_warning_reaches_the_user(monkeypatch, no_sp500_download, capsys, tmp_path):
+    def limited_fetch(tickers, start, end):
+        closes = make_closes({t: gbm_returns(_seed(t), 400) for t in tickers if t != "AAPL"})
+        warnings.warn("Yahoo rate limit: 1 tickers still without data after 4 attempts")
+        return closes, ["AAPL"]
+
+    monkeypatch.setattr(provider, "fetch_closes", limited_fetch)
+
+    assert cli.main(["--tickers", "SPY,SH,AAPL", "--out", str(tmp_path / OUT)]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == ["warning: Yahoo rate limit: 1 tickers still without data after 4 attempts"]
+    assert "1 without data: AAPL" in captured.out

@@ -18,7 +18,8 @@ Nothing here is investment advice.
    the last `--lookback` days, most negative first.
 4. **Reliability**: an out-of-sample check (`stable`), a two-sided p-value and a
    Sidak-corrected significance flag, because with ~125,000 pairs the most
-   negative correlations are partly sampling noise.
+   negative correlations are partly sampling noise. Pairs whose histories
+   overlap too little are counted as skipped, not silently dropped.
 5. **Output**: an ASCII table in the terminal and a CSV with full precision.
 
 ## Setup
@@ -62,7 +63,7 @@ python run_scan.py --min-abs-corr 0.3 --out results/pairs.csv
 | `--min-periods` | 60 | returns a ticker needs in the window to be ranked |
 | `--min-abs-corr` | 0.0 | keep only pairs with `corr <= -VALUE` |
 | `--stable-only` | off | keep only pairs also negatively correlated in the window before |
-| `--out` | `data/inverse_pairs.csv` | CSV output path (parents are created) |
+| `--out` | `data/inverse_pairs.csv` in the project folder | CSV output path (parents are created) |
 
 A ticker file has one ticker per line, or the first column of a CSV; `#`
 starts a comment and a `Ticker`/`Symbol` header row is ignored. Tickers use
@@ -102,6 +103,8 @@ Real output on 2026-12-03 for the S&P 500, window 2026-06-05 to 2026-12-03
 Pairs tested: 125,250 across 501 tickers; excluded, too few returns in the window: AES, VYLR
 Median pairwise correlation: +0.160; negative: 32,156; stable: 15,882
 Sidak threshold for 125,250 tests: p < 4.10e-07 (about |corr| >= 0.433 at the typical overlap)
+Ranking window: 2026-06-05 to 2026-12-03 (126 daily returns)
+Prior window for stab: 2025-12-03 to 2026-06-04 (126 daily returns)
 ```
 
 ## Interpreting results
@@ -111,7 +114,8 @@ Sidak threshold for 125,250 tests: p < 4.10e-07 (about |corr| >= 0.433 at the ty
   chance. `sidak = yes` means the correlation clears a family-wise 5% bar
   (p < 4e-7, about |corr| >= 0.43 with 126 returns). `stab = yes` means the
   pair was also negatively correlated in the window *before* the ranking one,
-  which the ranking did not look at.
+  which the ranking did not look at. The footer shows that prior window, or
+  says when it is shorter or missing.
 - **`corr` is on raw daily returns.** Both tickers' moves include the market's
   move. A negative pair is often a sector or factor split (the example above
   is semiconductors and electronics against defensive financials and
@@ -120,9 +124,15 @@ Sidak threshold for 125,250 tests: p < 4.10e-07 (about |corr| >= 0.433 at the ty
 - **Today's constituents, past prices.** The universe is the current S&P 500
   list, so companies removed from the index recently are missing
   (survivorship bias). Recent additions have short histories: they are
-  excluded under `--min-periods` returns, or show a smaller `n` and `n/a`.
-- **The last bar may be today's, still forming** during US market hours.
-- **p-values are two-sided**, matching `scipy.stats.pearsonr`.
+  excluded under `--min-periods` returns, show a smaller `n` and `n/a`, or
+  have their pairs counted as skipped when the overlap is too small.
+- **The last bar may be today's, still forming.** The `Prices:` line says so
+  when the scan runs during US market hours; that bar feeds `corr` and the
+  recent returns.
+- **p-values are approximations.** They are two-sided and match
+  `scipy.stats.pearsonr`, but assume independent, normally distributed returns.
+  Daily returns have fat tails and volatility clusters, so one earnings jump
+  can drive both `corr` and its p-value.
 
 ## Tests
 
@@ -130,8 +140,9 @@ Sidak threshold for 125,250 tests: p < 4.10e-07 (about |corr| >= 0.433 at the ty
 .venv\Scripts\python -m pytest
 ```
 
-All tests run offline: a fixture blocks Python sockets, and every network seam
-(`provider._download`, `requests.get`) is replaced by fakes with seeded data.
+All tests run offline: a fixture blocks Python sockets and replaces
+`yfinance.download` and `requests.get` with raising stubs, and every test
+feeds the network seams its own seeded fake data.
 
 ## Project layout
 
@@ -152,21 +163,25 @@ docs/work/                work register (stories, definition of done)
 ## Data sources
 
 - **Wikipedia, [List of S&P 500 companies](https://en.wikipedia.org/wiki/List_of_S%26P_500_companies)**
-  (plain `GET`, no auth). Fetched once per run with a descriptive `User-Agent`,
-  as Wikipedia's user-agent policy asks. The table is cached at `data/sp500.csv`
-  (gitignored) and reused on later runs; `--refresh-universe` fetches it again.
-  When Wikipedia is unreachable or its layout changes, the tool falls back to
-  the committed snapshot `universe/sp500.txt` and warns with its fetch date.
-  Share classes are converted to Yahoo's format (`BRK.B` becomes `BRK-B`).
+  (plain `GET`, no auth). Fetched on the first run with a descriptive
+  `User-Agent`, as Wikipedia's user-agent policy asks, then reused from the
+  cache at `data/sp500.csv` (gitignored); `--refresh-universe` fetches it
+  again. A damaged cache file is ignored and the list is fetched again. When
+  Wikipedia is unreachable or its layout changes, the tool falls back to the
+  committed snapshot `universe/sp500.txt` and warns with its fetch date. Share
+  classes are converted to Yahoo's format (`BRK.B` becomes `BRK-B`).
 - **Yahoo Finance daily bars, through [yfinance](https://github.com/ranaroussi/yfinance)**
   (unofficial `query1`/`query2.finance.yahoo.com` endpoints, no API key;
   yfinance handles the cookie/crumb handshake). Downloads use `auto_adjust=True`,
   so each `Close` is split- and dividend-adjusted. Observed on 2026-12-03: 503
-  tickers in one batch took about 10 seconds with no rate limiting. A symbol
-  Yahoo does not know comes back as an all-NaN column and is reported as
-  missing. Being unofficial, it can rate-limit or change without notice, so a
-  download that raises is retried up to 4 times (waits of 2, 4 and 8 seconds).
-  The last bar is today's and is still forming during US market hours.
+  tickers in one batch took about 10 seconds with no rate limiting.
+  yfinance logs per-symbol failures instead of raising them, so a symbol comes
+  back as an all-NaN or absent column and is reported as missing; its own
+  diagnostics (unknown, delisted) still print to stderr. Such symbols are not
+  retried. When the logged reason is a rate limit, the missing symbols are
+  retried up to 4 attempts (waits of 2, 4 and 8 seconds); if some are still
+  missing the run continues with a warning, and if all are, it fails. Being
+  unofficial, the API can change without notice.
 
 ## Work register
 
