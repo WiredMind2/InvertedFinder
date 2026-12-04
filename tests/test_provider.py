@@ -156,6 +156,28 @@ def test_fetch_closes_handles_flat_single_ticker_frame(monkeypatch):
     assert missing == []
 
 
+# --- more than one price field: the backtests' frozen history ----------------
+
+def test_fetch_prices_returns_one_frame_per_field_on_the_same_tickers(monkeypatch):
+    columns = [
+        ("Open", "AAPL"), ("Open", "MSFT"), ("Open", "HALF"),
+        ("Close", "AAPL"), ("Close", "MSFT"), ("Close", "HALF"),
+    ]
+    frame = pd.DataFrame(
+        [[99.0, 9.9, 1.0, 100.0, 10.0, np.nan], [100.5, 10.9, np.nan, 101.0, 11.0, np.nan], [101.0, 12.4, np.nan, 102.0, 12.0, np.nan]],
+        index=DATES, columns=pd.MultiIndex.from_tuples(columns, names=["Price", "Ticker"]),
+    )
+    monkeypatch.setattr(provider, "_download", _serve([frame])[1])
+
+    prices, missing = provider.fetch_prices(["AAPL", "MSFT", "HALF"], "2026-11-01", "2026-11-05", ("Open", "Close"))
+
+    assert set(prices) == {"Open", "Close"}
+    assert list(prices["Open"].columns) == list(prices["Close"].columns) == ["AAPL", "MSFT"]  # HALF never closed: in neither
+    assert missing == ["HALF"]
+    assert prices["Open"]["MSFT"].tolist() == [9.9, 10.9, 12.4] and prices["Close"]["MSFT"].tolist() == [10.0, 11.0, 12.0]
+    assert prices["Open"].index.equals(prices["Close"].index)
+
+
 # --- rate limits: yfinance logs them instead of raising ---------------------
 
 def test_download_captures_the_errors_yfinance_logs(monkeypatch, capsys):

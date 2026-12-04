@@ -19,8 +19,8 @@ result, writes a CSV and leaves the files a local web page can browse.
 | [US-008](items/US-008.md) | Keep every tested pair, the prices and the settings of a scan | 2 | Done |
 | [US-009](items/US-009.md) | Browse a scan's results in a local web page | 5 | Done |
 | [US-010](items/US-010.md) | See a pair's prices from the page | 3 | Done |
-| [US-011](items/US-011.md) | One frozen price history that every backtest runs on | 3 | Ready |
-| [US-012](items/US-012.md) | Each month ranked with the data that existed then | 5 | Ready |
+| [US-011](items/US-011.md) | One frozen price history that every backtest runs on | 3 | Done |
+| [US-012](items/US-012.md) | Each month ranked with the data that existed then | 5 | In progress |
 | [US-013](items/US-013.md) | A book's results measured like a fund's, next to the S&P 500 | 5 | Ready |
 | [US-014](items/US-014.md) | The delayed-pair strategy backtested month by month | 5 | Ready |
 | [US-015](items/US-015.md) | The inverse-pair strategy backtested month by month | 5 | Ready |

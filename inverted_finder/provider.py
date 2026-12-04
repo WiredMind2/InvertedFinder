@@ -83,9 +83,30 @@ def fetch_closes(
     download that raises is retried with increasing waits, and so are tickers
     Yahoo rate-limited; tickers Yahoo simply does not know are not retried.
     """
+    prices, missing = fetch_prices(tickers, start, end, ("Close",), max_attempts, backoff, sleep)
+    return prices["Close"], missing
+
+
+def fetch_prices(
+    tickers: list[str],
+    start: str,
+    end: str,
+    fields: tuple[str, ...] = ("Close",),
+    max_attempts: int = MAX_ATTEMPTS,
+    backoff: float = BACKOFF_SECONDS,
+    sleep=time.sleep,
+) -> tuple[dict[str, pd.DataFrame], list[str]]:
+    """Adjusted daily prices for `tickers` from `start` to `end`, one frame per
+    field of `fields` (`Open`, `Close`, ...), all on the same trading days and
+    the same tickers.
+
+    Returns `(prices, missing)`: each frame is indexed by trading date with
+    one column per ticker that has data; `missing` lists the tickers without.
+    The retries are those of `fetch_closes`.
+    """
     tickers = [t.upper() for t in tickers]
     frame, errors = _with_retries(tickers, start, end, max_attempts, backoff, sleep)
-    closes, missing = _split(frame, tickers)
+    prices, missing = _split(frame, tickers, fields)
 
     attempt = 1
     while missing and attempt < max_attempts and _rate_limited(errors):
@@ -95,15 +116,16 @@ def fetch_closes(
             frame, errors = _download(missing, start, end)
         except Exception:
             continue  # this round recovered nothing; the next one may
-        recovered, _ = _split(frame, missing)
-        closes = recovered if closes.empty else closes.join(recovered, how="outer")
-        closes = closes.sort_index()
-        missing = [t for t in missing if t not in closes.columns]
+        recovered, _ = _split(frame, missing, fields)
+        prices = {field: _joined(prices[field], recovered[field]) for field in fields}
+        missing = [t for t in missing if t not in prices[fields[0]].columns]
 
-    closes = closes[[t for t in tickers if t in closes.columns]]
-    closes = _trim_empty_rows(closes)
+    prices = {
+        field: _trim_empty_rows(frame[[t for t in tickers if t in frame.columns]])
+        for field, frame in prices.items()
+    }  # back in the order asked for, a recovered ticker included
     if missing and _rate_limited(errors):
-        if closes.empty:
+        if prices[fields[0]].empty:
             raise PriceDownloadError(
                 f"Yahoo rate-limited the download: all {len(tickers)} tickers "
                 f"missing after {attempt} attempts"
@@ -112,11 +134,11 @@ def fetch_closes(
             f"Yahoo rate limit: {len(missing)} tickers still without data "
             f"after {attempt} attempts"
         )
-    if closes.empty:
+    if prices[fields[0]].empty:
         raise PriceDownloadError(
             f"Yahoo returned no prices for any of the {len(tickers)} requested tickers"
         )
-    return closes, missing
+    return prices, missing
 
 
 def _with_retries(tickers, start, end, max_attempts, backoff, sleep):
@@ -132,34 +154,41 @@ def _with_retries(tickers, start, end, max_attempts, backoff, sleep):
             sleep(backoff * 2 ** (attempt - 1))
 
 
-def _split(frame, tickers: list[str]) -> tuple[pd.DataFrame, list[str]]:
-    """Usable close columns out of a download frame, and the tickers without."""
+def _split(frame, tickers: list[str], fields: tuple[str, ...]) -> tuple[dict[str, pd.DataFrame], list[str]]:
+    """Usable columns per field out of a download frame, and the tickers without."""
     if frame is None or frame.empty:
-        return pd.DataFrame(), list(tickers)
+        return {field: pd.DataFrame() for field in fields}, list(tickers)
     try:
-        closes = _wide_close(frame, tickers)
+        prices = {field: _wide(frame, field, tickers) for field in fields}
     except KeyError as error:
         raise PriceDownloadError(
-            f"unexpected yfinance layout, no Close column: {error}"
+            f"unexpected yfinance layout, no {error.args[0]} column"
         ) from error
 
-    closes.index = pd.to_datetime(closes.index)
-    closes = closes.sort_index()
-    closes.columns = [str(c).upper() for c in closes.columns]
-    closes = closes[[t for t in tickers if t in closes.columns]]
-    closes = closes.drop(
-        columns=[t for t in closes.columns if closes[t].notna().sum() == 0]
-    )
-    return closes, [t for t in tickers if t not in closes.columns]
+    present = set(tickers)
+    for field, wide in prices.items():
+        wide.index = pd.to_datetime(wide.index)
+        wide = wide.sort_index()
+        wide.columns = [str(c).upper() for c in wide.columns]
+        wide = wide[[t for t in tickers if t in wide.columns]]
+        present &= set(wide.columns[wide.notna().sum() > 0])
+        prices[field] = wide
+    keep = [t for t in tickers if t in present]  # a ticker without a price in every field is left out of all of them
+    return {field: prices[field][keep] for field in fields}, [t for t in tickers if t not in present]
 
 
-def _wide_close(frame: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
-    """Tickers-wide close frame out of yfinance's `Price`/`Ticker` layout."""
+def _joined(existing: pd.DataFrame, recovered: pd.DataFrame) -> pd.DataFrame:
+    return recovered if existing.empty else existing.join(recovered, how="outer").sort_index()
+
+
+def _wide(frame: pd.DataFrame, field: str, tickers: list[str]) -> pd.DataFrame:
+    """Tickers-wide frame of one price field out of yfinance's `Price`/`Ticker`
+    layout."""
     if isinstance(frame.columns, pd.MultiIndex):
-        return frame["Close"].copy()
-    close = frame[["Close"]].copy()
-    close.columns = tickers[:1]
-    return close
+        return frame[field].copy()
+    wide = frame[[field]].copy()
+    wide.columns = tickers[:1]
+    return wide
 
 
 def _trim_empty_rows(closes: pd.DataFrame) -> pd.DataFrame:
