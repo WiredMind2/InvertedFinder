@@ -19,6 +19,17 @@ result, writes a CSV and leaves the files a local web page can browse.
 | [US-008](items/US-008.md) | Keep every tested pair, the prices and the settings of a scan | 2 | Done |
 | [US-009](items/US-009.md) | Browse a scan's results in a local web page | 5 | Done |
 | [US-010](items/US-010.md) | See a pair's prices from the page | 3 | Done |
+| [US-011](items/US-011.md) | One frozen price history that every backtest runs on | 3 | Ready |
+| [US-012](items/US-012.md) | Each month ranked with the data that existed then | 5 | Ready |
+| [US-013](items/US-013.md) | A book's results measured like a fund's, next to the S&P 500 | 5 | Ready |
+| [US-014](items/US-014.md) | The delayed-pair strategy backtested month by month | 5 | Ready |
+| [US-015](items/US-015.md) | The inverse-pair strategy backtested month by month | 5 | Ready |
+| [US-016](items/US-016.md) | The pairs rule backtested as a yardstick | 5 | Ready |
+| [US-017](items/US-017.md) | A verdict on whether the strategies beat the S&P 500 | 8 | Ready |
+
+The backtests (US-011 to US-017) follow [docs/backtest-protocol.md](../backtest-protocol.md),
+which was committed before any strategy return was computed and holds the
+rule the results are judged by.
 
 ## Epics / icebox
 
@@ -37,8 +48,6 @@ result, writes a CSV and leaves the files a local web page can browse.
   only the latest one per output name.
 - **Rolling correlation panel** (icebox): under a pair's chart, the
   correlation over a moving window, to see when a relationship held.
-- **Inverse-pair hedge backtest** (icebox): how the top-K pairs from a past
-  scan behaved afterwards.
 - **Other universes** (icebox): TSX, sectors, crypto — any Yahoo ticker list
   already works through `--tickers` / `--universe FILE`.
 - **Same-day price cache** (icebox): store closes per run date so reruns and

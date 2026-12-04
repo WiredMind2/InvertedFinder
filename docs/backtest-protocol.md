@@ -1,0 +1,168 @@
+# Backtest protocol
+
+Written on 2026-12-04 and committed before any strategy return was computed.
+The probes made before this file measured data coverage, formation
+statistics, SPY's own return and the cash rate; none of them computed the
+profit or loss of a trading rule. If this file changes later, the change is
+a new commit with its reason, and results measured under the old text stay
+labelled with the old text.
+
+The question: would strategies built each month from the strongest
+correlations have returned more than the S&P 500? The plan is built so that
+either answer can be trusted. The facts measured before writing it point to
+"no": the 25th strongest delayed pair has a strength of 0.31 to 0.39 in every
+year since 2004, and strong inverse pairs hardly exist before 2016.
+
+## Data
+
+- One frozen file, `data/backtest_history_<download date>.csv.gz`: adjusted
+  daily opens and closes from 2007 for the S&P 500 constituents of the
+  download date, SPY (the benchmark) and BIL (the cash rate), with a manifest
+  that holds each member's joining date and sector and the file's sha256.
+- Every backtest reads that file and nothing else.
+- The universe is survivors only: companies that left the index are absent.
+  Nothing in this protocol can remove that bias; it is printed with every
+  result.
+
+## Books: monthly walk-forward, 203 of them
+
+At each month-end from December 2009 to October 2026:
+
+1. **Universe.** A stock counts when it joined the index before the
+   formation window begins, all 126 daily returns of the window exist, and
+   fewer than 30% of the window's days have an unchanged price. The joining
+   date is looked up by ticker, never by position.
+2. **Ranking.** Every pair is ranked on the 126 daily returns ending that
+   day, nothing later. The ranking is the scan's own: for delayed pairs the
+   robust strength (the weaker of Pearson and Spearman with the same sign),
+   with the best direction and lag for each pair; for the same-day modes the
+   Pearson correlation.
+3. **Selection.** The N strongest, taken in rank order, each stock in at most
+   one pair.
+4. **Trading.** The following month only. A position carries over a
+   month-end at cost only when it changes.
+
+## Strategies
+
+All long/short with fixed size: at most 1 unit of notional per selected pair,
+so a stock's weight is at most 1/N of the book.
+
+1. **Delayed pairs.** The N strongest leader-to-follower pairs, among pairs
+   that do not lose to their same-day link or to the reverse direction. Each
+   day the signal is the sign of the formation correlation times the
+   leader's return k days earlier, divided by the leader's formation
+   volatility. Long the follower above the threshold, short below its
+   negative, flat between.
+2. **Inverse pairs.** The N most negatively correlated pairs. Each day g is
+   each leg's return yesterday divided by its formation volatility,
+   differenced. Three direction rules: reversal, continuation, and, per
+   pair, the one the formation window's own lag-1 autocorrelation of g
+   suggests. The last is the headline; the other two are reported without a
+   verdict.
+3. **A correlation-selected pairs rule** (a yardstick for the engine, not
+   the textbook pairs trade, which uses twelve months of formation and six
+   of trading). The N most positively correlated pairs, leaving out pairs
+   above 0.9. The spread is the difference of the prices normalised by
+   their formation-window means. Open at 2 formation standard deviations,
+   long the lower and short the higher; close when the spread crosses back
+   through its mean.
+
+## Execution
+
+- **close** (reported): a position decided from a signal at the close of day
+  s is held from that close. Strategies 1 and 2 earn close(s) to close(s+1);
+  strategy 3 earns close to close for as long as it is held.
+- **open** (headline): the position is entered at the next day's open.
+  Strategies 1 and 2 earn that day's open to close; strategy 3 is held open
+  to open until the day after its exit signal.
+- Under **close**, the gross P&L of strategies 1 and 2 is reported split
+  into its overnight part (close to open) and its intraday part (open to
+  close).
+
+## Costs
+
+10 bps per unit of change in a stock's net position; 0.5% a year on short
+notional; 1 bp per unit of change in the hedge. Costs are charged on the
+change in each stock's net position, across pairs and across month-ends, so
+a position that continues is not charged twice.
+
+## Hedge
+
+Each day the hedge units are minus the sum of position times formation-window
+beta. Two variants, both reported: hedged with SPY, and hedged with the
+equal-weight universe of the month's eligible stocks. The average net
+exposure before hedging, and the realised beta and correlation to SPY after,
+are printed.
+
+## Measuring
+
+- Returns are measured above the cash rate: the book's capital could
+  otherwise sit in Treasury bills. Sharpe is the annualised mean of daily
+  excess returns divided by their standard deviation.
+- Each Sharpe comes with a 95% interval (its standard error is about 0.24
+  over 16.9 years), each mean with a Newey-West t-statistic.
+- Periods: the whole of 2010 to November 2026, 2010-2017, 2018-2026, and
+  2019-2026, by which time 402 of today's members were already in the index.
+- For reference, measured on 2026-12-04 from the same source: SPY with
+  dividends returned 13.8% a year from 2009-12-31 to 2026-11-30 with a
+  volatility of 17.1%, its excess return over cash a Sharpe of 0.76, and
+  cash 1.37% a year.
+
+## Baselines
+
+- **Random books.** Each month, N random eligible pairs in place of the
+  strongest, through the identical engine: each pair keeps its own best lag,
+  direction, sign and autocorrelation rule from the formation window. Only
+  which pairs are chosen is random.
+- **Sector-matched books.** Each selected pair is replaced by a random
+  eligible pair with the same two sectors.
+- SPY and the equal-weight universe are printed beside them.
+
+## Factor check
+
+Each book's daily excess return is regressed on SPY and the eleven sector
+returns built from the same history (equal weight, point in time). The
+annualised intercept, with a Newey-West t-statistic, is the return left after
+the market and the sectors.
+
+## The verdict
+
+Fixed here, before the first run. It applies to each strategy's headline
+setting only, and uses the lower Sharpe of its two hedge variants.
+
+- **Guard.** The Sharpe is above the 98.3rd percentile of 2,000 random books
+  and of 2,000 sector-matched books. (98.3, not 95, because three strategies
+  are tested: 0.95 to the power one third.)
+- **Beats the S&P 500 at equal risk.** The guard holds, and the Sharpe is
+  above SPY's 0.76. Scaled to the index's volatility, the book would have
+  returned more than the index.
+- **Improves an S&P 500 holding.** The guard holds, the first verdict does
+  not, and SPY plus the book's excess return (weight 1) ends with a higher
+  Sharpe and higher wealth than SPY alone, the book's excess return being
+  positive in both halves of the period.
+- **Otherwise: no evidence that it adds value.**
+
+A null is worded "no evidence of an edge", never "no edge": over 16.9 years
+the standard error of a Sharpe is about 0.24, so a true Sharpe of 0.3 could
+hide in it.
+
+## The grid
+
+Fixed here and reported in full, with no verdicts outside the headline:
+
+- N in {10, 25, 50};
+- execution in {close, open};
+- cost in {0, 10 bps};
+- signal threshold in {0, 1 standard deviation} for strategies 1 and 2, and
+  entry in {1, 2 standard deviations} for strategy 3.
+
+The headline is N = 25, open, 10 bps, threshold 1 (entry 2). No setting is
+promoted after seeing the results. A variant thought of afterwards is
+labelled exploratory and never replaces the headline.
+
+## Limits, printed with the results
+
+Survivors only, so long-side returns are flattered and spreads that never
+closed are missing; daily bars; no borrow availability, taxes or market
+impact beyond the fixed cost; the verdict covers this universe, these rules
+and this period. Nothing here is automated for live trading.

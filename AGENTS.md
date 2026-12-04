@@ -6,8 +6,9 @@ pairs"): a leader whose returns are tracked by a follower one to five days
 later. Both load a universe (S&P 500 by default, or any ticker list), download
 recent daily adjusted closes from Yahoo Finance, rank with reliability
 statistics over a lookback window, and print the table / write a CSV.
-`python run_ui.py` browses the saved scans in a local web page. Python CLI,
-no API key.
+`python run_ui.py` browses the saved scans in a local web page, and
+`python run_backtest.py` backtests monthly strategies built from them along
+`docs/backtest-protocol.md`. Python CLI, no API key.
 
 ## Work register
 
@@ -61,6 +62,22 @@ no API key.
   through the handler (`do_POST` and friends) so it gets the API's 405 with
   the protective headers; `http.server`'s own answer is a 501 HTML page
   without them.
+- The backtests (`run_backtest.py`, `inverted_finder/history.py`,
+  `formation.py`, `backtest.py`) follow `docs/backtest-protocol.md`: the
+  protocol and its verdict were committed before the first strategy return
+  was computed and are not edited after seeing results; a later idea is an
+  exploratory variant beside the headline. Every run reads one frozen
+  history (`data/backtest_history_<date>.csv.gz` with its manifest, sha256
+  checked). The monthly ranking is the scan's own (`lagged.strength_of`,
+  `passes` and `_best` on fast matrices, tested equal to
+  `lagged.rank_lagged_pairs`). Per-ticker attributes (joining dates,
+  sectors) are attached to price columns by ticker: the constituent file and
+  Yahoo order tickers differently, and a positional mask once scrambled a
+  whole table (2026-12-04). Lagged returns are paired positionally: pandas'
+  `.corr()` aligns two sliced series on their dates and measures the same
+  day. Yahoo's history carries another security's frozen prices under a
+  reused ticker before a company joins (`SW`, `FERG`, `AMCR`), which is why
+  a stock counts only once its whole formation window lies after it joined.
 - Yahoo: daily bars via yfinance with `auto_adjust=True`, so `Close` is
   split/dividend-adjusted. yfinance logs per-symbol failures instead of
   raising them: a symbol Yahoo does not know comes back as an all-NaN or
