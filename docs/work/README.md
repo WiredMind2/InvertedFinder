@@ -2,8 +2,8 @@
 
 CLI that ranks stock pairs whose daily returns are linked: moving in opposite
 directions ("inverse pairs") or following each other with a delay ("delayed
-pairs", one leader and one follower). By default across the S&P 500; prints
-the result and writes a CSV.
+pairs", one leader and follower). By default across the S&P 500; prints the
+result, writes a CSV and leaves the files a local web page can browse.
 
 ## Items
 
@@ -16,6 +16,9 @@ the result and writes a CSV.
 | [US-005](items/US-005.md) | Run the full scan from the command line with configurable options | 3 | Done |
 | [US-006](items/US-006.md) | Rank delayed pairs (one ticker follows another) | 5 | Done |
 | [US-007](items/US-007.md) | Run a delayed-pair scan from the command line | 3 | Done |
+| [US-008](items/US-008.md) | Keep every tested pair, the prices and the settings of a scan | 2 | Ready |
+| [US-009](items/US-009.md) | Browse a scan's results in a local web page | 5 | Ready |
+| [US-010](items/US-010.md) | See a pair's prices from the page | 3 | Ready |
 
 ## Epics / icebox
 
@@ -26,8 +29,14 @@ the result and writes a CSV.
   overlapping windows per pair, to show whether a relationship persists.
 - **Scheduled scans and alerts** (icebox): Windows Task Scheduler run with a
   notification when a new pair enters the top-K.
-- **HTML report or dashboard** (icebox): standalone HTML page or FastAPI view
-  with a normalized-price chart per pair.
+- **Shareable HTML report** (icebox): export one scan as a standalone HTML
+  file to send to someone; the local web page (US-009) needs its server.
+- **Run scans from the web page** (icebox): a form that starts a scan with the
+  chosen options and shows the result when it finishes.
+- **Browse past scans** (icebox): keep each run in its own folder instead of
+  only the latest one per output name.
+- **Rolling correlation panel** (icebox): under a pair's chart, the
+  correlation over a moving window, to see when a relationship held.
 - **Inverse-pair hedge backtest** (icebox): how the top-K pairs from a past
   scan behaved afterwards.
 - **Other universes** (icebox): TSX, sectors, crypto — any Yahoo ticker list
