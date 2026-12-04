@@ -27,8 +27,9 @@ Nothing here is investment advice.
 4. **Reliability**: an out-of-sample check in the equally long window before
    (`stable`, `prior`), a p-value and a Sidak-corrected significance flag,
    because with 125,000 pairs (1.25 million delayed correlations) the
-   strongest-looking pairs are partly sampling noise. Pairs whose histories
-   overlap too little are counted as skipped, not silently dropped.
+   strongest-looking pairs are partly sampling noise. Delayed mode also counts
+   how many pairs a re-timed copy of the same returns produces. Pairs whose
+   histories overlap too little are counted as skipped, not silently dropped.
 5. **Output**: an ASCII table in the terminal and a CSV with full precision.
 
 ## Setup
@@ -70,14 +71,14 @@ python run_scan.py --mode lagged --tickers <ticker>,<ticker-that-may-follow-it>
 | `--universe` | `sp500` | `sp500`, or the path of a ticker file |
 | `--tickers` | | comma-separated tickers; skips the S&P 500 list |
 | `--refresh-universe` | off | fetch the S&P 500 list again even if cached |
-| `--max-lag` | 5 | delayed mode: largest delay tried, in trading days |
+| `--max-lag` | 5 | delayed mode only: largest delay tried, in trading days (a usage error in inverse mode) |
 | `--lookback` | 126 | daily returns in the ranking window |
 | `--recent` | 5 | closes spanned by the recent-return columns |
 | `--top` | 25 | pairs to print and write |
 | `--min-periods` | 60 | returns a ticker needs in the window to be ranked |
 | `--min-abs-corr` | 0.0 (inverse), 0.3 (delayed) | inverse: keep pairs with `corr <= -VALUE`; delayed: keep pairs whose robust strength is at least VALUE |
-| `--min-edge` | 0.0 | delayed mode: the lagged strength must exceed the same-day and the reverse strength by this much |
-| `--min-prior` | 0.0 | keep only pairs whose correlation in the window before has the same sign and at least this magnitude |
+| `--min-edge` | 0.0 | delayed mode: the lagged strength must exceed the same-day strength, and the reverse direction's strength at the same lag, by this much |
+| `--min-prior` | 0.0 | keep only pairs whose correlation (inverse mode) or robust strength (delayed mode) in the window before has the same sign and at least this magnitude |
 | `--stable-only` | off | keep only pairs whose correlation in the window before has the same sign (inverse mode: negative) |
 | `--out` | `data/inverse_pairs.csv`, or `data/lagged_pairs.csv` in delayed mode | CSV output path (parents are created) |
 
@@ -116,7 +117,7 @@ The terminal shows the same columns under short names (`prior`, `stab`,
 | `corr_same_day`, `corr_same_day_rank` | Pearson and Spearman with no delay |
 | `corr_reverse`, `corr_reverse_rank` | the other direction at the same lag |
 | `corr_lag_prior`, `corr_lag_prior_rank` | Pearson and Spearman at that lag over the window before |
-| `stable` | the prior-window correlation has the same sign (a coin flip by chance) |
+| `stable` | the prior-window robust strength is non-zero and has the same sign (a coin flip by chance) |
 | `sign_flip` | same-day and lagged correlations have opposite signs |
 | `n` | overlapping pairs of returns at that lag |
 | `t_stat`, `p_value` | significance of the rank correlation, two-sided |
@@ -125,7 +126,9 @@ The terminal shows the same columns under short names (`prior`, `stab`,
 
 The terminal shows `strength`, `corr`, `rank`, then the robust strength of the
 same-day link (`day0`), the reverse direction (`revrs`) and the prior window
-(`prior`), then `stab`, `flip`, `n`, `p_val` and `sidak`.
+(`prior`), then `stab`, `flip`, `n`, `p_val` and `sidak`. A sign-less `0.000`
+in `day0`, `revrs` or `prior` means Pearson and rank disagreed in sign, so
+there is no robust link there.
 
 ### Example: inverse mode
 
@@ -161,8 +164,8 @@ Same day and universe, `--mode lagged`, first five of 25 rows:
 
 Delayed pairs: 1,252,500 leader-follower-lag correlations tested (lags 1 to 5) across 501 tickers; excluded, too few returns in the window: AES, VYLR
 Median of each pair's best strength: 0.153 | Sidak threshold for 1,252,500 tests: p < 4.10e-08 (about |rank corr| >= 0.470); 0 of the 471 qualifying pairs clear it
-Chance check: 471 pairs reach strength 0.30; 957 reach it in a copy of the same returns with no timing link between tickers (if anything an overestimate)
-Of the 25 shown: stable 15 (50% by chance); same sign and prior strength >= 0.20: 0 (about 0.3 by chance); 17 distinct leaders, most frequent PCAR (7 rows)
+Chance check: 471 pairs pass the strength 0.30 and edge filters; about 267 would pass in a copy of the same returns with no timing link between tickers
+Of the 25 shown: stable 15 (50% by chance); same sign and prior strength >= 0.20: 0 (at most about 0.3 by chance); 17 distinct leaders, most frequent PCAR (7 rows)
 Ranking window: 2026-06-05 to 2026-12-03 (126 daily returns)
 Prior window for stab: 2025-12-03 to 2026-06-04 (126 daily returns)
 ```
@@ -199,16 +202,29 @@ Prior window for stab: 2025-12-03 to 2026-06-04 (126 daily returns)
 ### Delayed mode
 
 - **Expect mostly noise in a same-market universe.** On 2026-12-03, 471 of
-  125,250 S&P 500 pairs reached the default strength of 0.30. None cleared the
-  Sidak bar (|rank correlation| >= 0.47 over 1.25 million tests). The table
-  above is a list of candidates, not discoveries.
+  125,250 S&P 500 pairs reached the default strength of 0.30, and about 267
+  would have in a copy of the same returns with no timing link between
+  tickers (232 to 278 over five seeds). The real list holds more than chance
+  would produce, but the excess is largest at lag 1, where 106 of the 146
+  pairs are next-day reversal patterns. None of the 471 cleared the Sidak bar
+  (|rank correlation| >= 0.47 over 1.25 million tests; the smallest p-value
+  was 4.5e-07 against a bar of 4.1e-08). The table above is a list of
+  candidates, not discoveries.
 - **Read the footer's chance line and persistence line first.** The chance
   check reruns the scan on a copy of the same returns in which each ticker's
-  idiosyncratic moves are re-timed (its market-driven part is kept). If about
-  as many pairs pass there, the hits are consistent with noise; that copy
-  lacks the cross-stock tail alignment of real data, so its count runs high.
-  `stab` alone is a coin flip (50% by chance); the count with a prior strength
-  of at least 0.20 is compared with its own chance rate.
+  idiosyncratic moves are re-timed (its market-driven part is kept). Pairs
+  whose two re-timings fall within the lag range are left out of the count,
+  because they would keep a shifted copy of their same-day link, and the count
+  is scaled up to all pairs. If about as many pairs pass in the copy as in the
+  real data, the hits are consistent with noise. The check is skipped below 10
+  tickers, where the market part of the copy would be made of the pair's own
+  returns. `stab` alone is a coin flip (50% by chance); the count with a prior
+  strength of at least 0.20 is compared with the most that chance would
+  produce.
+- **Short windows are much noisier.** With 126 returns about 0.2% of
+  unrelated pairs reach 0.30; with 60 returns about 15% do (63 of 435 pairs
+  among 30 unrelated synthetic tickers). Lower `--lookback` only with a
+  reason, and raise `--min-abs-corr` when you do.
 - **`strength` is deliberately conservative.** Ranking by Pearson alone would
   put outliers first: among S&P 500 pairs with a Pearson lagged correlation of
   0.40 or more, the median rank correlation at the same lag was 0.16. The
@@ -219,17 +235,18 @@ Prior window for stab: 2025-12-03 to 2026-06-04 (126 daily returns)
   such a ticker's data before trusting the pattern. Nearly half of the
   qualifying pairs (226 of 471) were reversal patterns like this.
 - **The edge filter.** By default a pair is kept only if its lagged strength is
-  at least its same-day strength and its reverse strength, so a pair that is
-  mainly synchronous is not reported as delayed. `--min-edge` widens that
-  requirement.
+  at least its same-day strength and the reverse direction's strength at the
+  same lag, so a pair that is mainly synchronous is not reported as delayed.
+  `--min-edge` widens that requirement.
 - **Where a delay is plausible.** Between listings of the same company in
   markets with different closing times, along a supply chain, or between a
   commodity and its producer. Use `--tickers` for such candidates; the scan
   takes a few seconds for a handful of tickers.
 - **Approximations.** The rank correlation's p-value uses the same t
-  approximation as the Pearson one. Ranks are taken within each lag's aligned
-  sample, and the lag is chosen in the ranking window, so the prior window is
-  the only untouched check.
+  approximation as the Pearson one, which is least reliable far in the tail,
+  where the Sidak bar sits: a pair that clears it deserves a permutation test
+  before it is believed. The lag is chosen in the ranking window, so the prior
+  window is the only untouched check.
 
 ## Tests
 

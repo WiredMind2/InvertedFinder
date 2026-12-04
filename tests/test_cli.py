@@ -375,13 +375,28 @@ def test_lagged_mode_ranks_a_planted_follower_first(fake_market, no_sp500_downlo
     assert lines[header_at + 2].split()[:4] == ["1", "LEAD", "FOLL", "3"]
     assert "Delayed pairs: 100 leader-follower-lag correlations tested (lags 1 to 5) across 5 tickers" in stdout
     assert "Sidak threshold for 100 tests" in stdout
-    assert re.search(r"Chance check: \d+ pairs reach strength 0\.30; \d+ reach it in a copy", stdout)
+    assert (
+        "Chance check: skipped, fewer than 10 tickers (the copy would reuse the pair's own returns)" in stdout
+    )
     assert re.search(
         r"Of the \d+ shown: stable \d+ \(50% by chance\); same sign and prior strength >= 0\.20: "
-        r"\d+ \(about [\d.]+ by chance\)",
+        r"\d+ \(at most about [\d.]+ by chance\)",
         stdout,
     )
     assert "Ranking window:" in stdout and "Prior window for stab:" in stdout
+
+
+def test_lagged_footer_reports_the_chance_check_with_enough_tickers(fake_market, no_sp500_download, tmp_path, capsys):
+    tickers = LAGGED_TICKERS + ",T1,T2,T3,T4,T5,T6,T7"  # 12 tickers
+
+    assert cli.main(["--mode", "lagged", "--tickers", tickers, "--out", str(tmp_path / OUT)]) == 0
+
+    stdout = capsys.readouterr().out
+    assert re.search(
+        r"Chance check: \d+ pairs pass the strength 0\.30 and edge filters; about [\d.]+ would pass in a copy "
+        r"of the same returns with no timing link between tickers",
+        stdout,
+    )
 
 
 def test_default_mode_is_unchanged(fake_market, no_sp500_download, tmp_path, capsys):
@@ -417,12 +432,18 @@ def test_lagged_stable_only_and_min_prior(fake_market, no_sp500_download, tmp_pa
     for name, path in paths.items():
         assert cli.main(["--mode", "lagged", "--tickers", tickers, "--out", str(path), *extras[name]]) == 0
 
-    assert pd.read_csv(paths["stable"])["stable"].all()
+    base = pd.read_csv(paths["base"])
+    stable = pd.read_csv(paths["stable"])
     prior = pd.read_csv(paths["prior"])
-    assert ((prior["leader"] == "LEAD") & (prior["follower"] == "FOLL")).all()
+    planted = (stable["leader"] == "LEAD") & (stable["follower"] == "FOLL")
+    assert len(base) >= 1 and len(stable) >= 1
+    assert planted.any()  # the planted pair held in both windows
+    assert stable["stable"].all()
+    assert len(prior) == 1
+    assert (prior["leader"] == "LEAD").all() and (prior["follower"] == "FOLL").all()
     assert prior["stable"].all()
     assert (prior["corr_lag_prior_rank"].abs() >= 0.5).all()
-    assert len(prior) <= len(pd.read_csv(paths["base"]))
+    assert len(stable) <= len(base) and len(prior) <= len(base)
 
 
 def test_each_mode_writes_its_own_default_csv(fake_market, no_sp500_download, monkeypatch, tmp_path):
@@ -448,6 +469,37 @@ def test_lagged_rejects_impossible_max_lag(fake_market, capsys):
         assert code == 1
         assert capsys.readouterr().err.splitlines() == [f"error: {message}"]
     assert fake_market == []  # rejected before anything is downloaded
+
+
+@pytest.mark.parametrize("option", ["--max-lag 3", "--min-edge 0.1"])
+def test_lagged_only_options_are_rejected_in_inverse_mode(fake_market, capsys, option):
+    flag, value = option.split()
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--tickers", "SPY,SH", flag, value, "--out", OUT])
+
+    assert exit_info.value.code == 2
+    assert "--max-lag and --min-edge apply to --mode lagged" in capsys.readouterr().err
+    assert fake_market == []
+
+
+@pytest.mark.parametrize(
+    "mode, option, message",
+    [
+        ("lagged", "--min-abs-corr 1.5", "min_abs_corr must be between 0 and 1"),
+        ("lagged", "--min-edge 2", "min_edge must be between 0 and 1"),
+        ("lagged", "--min-prior -0.1", "min_prior must be between 0 and 1"),
+        ("inverse", "--min-prior 2", "min_prior must be between 0 and 1"),
+    ],
+)
+def test_out_of_range_thresholds_are_rejected_before_the_download(fake_market, capsys, mode, option, message):
+    flag, value = option.split()
+
+    code = cli.main(["--mode", mode, "--tickers", LAGGED_TICKERS, flag, value, "--out", OUT])
+
+    assert code == 1
+    assert capsys.readouterr().err.splitlines() == [f"error: {message}"]
+    assert fake_market == []
 
 
 def test_unknown_mode_is_a_usage_error(fake_market):

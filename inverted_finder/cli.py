@@ -19,6 +19,7 @@ CALENDAR_DAYS_PER_RETURN = 1.6  # trading days to calendar days, holidays includ
 DEFAULT_OUT = config.DATA_DIR / "inverse_pairs.csv"
 DEFAULT_OUT_LAGGED = config.DATA_DIR / "lagged_pairs.csv"
 MODES = ("inverse", "lagged")
+LAGGED_ONLY_OPTIONS = ("max_lag", "min_edge")
 MARKET_TZ = "America/New_York"
 MARKET_CLOSE_HOUR = 16
 
@@ -52,8 +53,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-lag",
         type=int,
-        default=lagged.DEFAULT_MAX_LAG,
-        help="lagged mode: largest delay tried, in trading days",
+        default=argparse.SUPPRESS,  # rejected outside lagged mode, so no default is shown
+        help=(
+            f"lagged mode: largest delay tried, in trading days (default: {lagged.DEFAULT_MAX_LAG})"
+        ),
     )
     parser.add_argument(
         "--lookback",
@@ -89,14 +92,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--min-edge",
         type=float,
-        default=lagged.DEFAULT_MIN_EDGE,
-        help="lagged mode: the lagged strength must exceed the same-day and the reverse strength by this much",
+        default=argparse.SUPPRESS,  # rejected outside lagged mode, so no default is shown
+        help=(
+            "lagged mode: the lagged strength must exceed the same-day and the reverse strength "
+            f"by this much (default: {lagged.DEFAULT_MIN_EDGE})"
+        ),
     )
     parser.add_argument(
         "--min-prior",
         type=float,
         default=lagged.DEFAULT_MIN_PRIOR,
-        help="keep only pairs whose correlation in the window before has the same sign and at least this magnitude",
+        help=(
+            "keep only pairs whose correlation (inverse mode) or robust strength (lagged mode) "
+            "in the window before has the same sign and at least this magnitude"
+        ),
     )
     parser.add_argument(
         "--stable-only",
@@ -130,7 +139,10 @@ def intraday_note(closes: pd.DataFrame, now=None) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.mode != "lagged" and any(hasattr(args, name) for name in LAGGED_ONLY_OPTIONS):
+        parser.error("--max-lag and --min-edge apply to --mode lagged")
     with warnings.catch_warnings():
         warnings.simplefilter("always")
         warnings.showwarning = _print_warning
@@ -143,30 +155,34 @@ def _run(args: argparse.Namespace) -> int:
     min_abs_corr = getattr(args, "min_abs_corr", None)
     if min_abs_corr is None:
         min_abs_corr = lagged.DEFAULT_MIN_STRENGTH if lagged_mode else 0.0
+    max_lag = getattr(args, "max_lag", lagged.DEFAULT_MAX_LAG)
+    min_edge = getattr(args, "min_edge", lagged.DEFAULT_MIN_EDGE)
     try:
         if args.top < 1:
             raise ValueError("top must be at least 1")
         # Reject settings that cannot work before anything is downloaded.
         if lagged_mode:
-            lagged.check_settings(args.max_lag, args.lookback, args.recent, args.min_periods)
+            lagged.check_settings(max_lag, args.lookback, args.recent, args.min_periods)
+            lagged.check_thresholds(min_abs_corr, min_edge, args.min_prior)
         else:
             analytics.check_settings(args.lookback, args.recent, args.min_periods)
+            analytics.check_thresholds(min_abs_corr, args.min_prior)
         tickers = _universe(args)
         closes, missing = provider.fetch_closes(tickers, *fetch_window(args.lookback))
         if lagged_mode:
             ranking = lagged.rank_lagged_pairs(
                 closes,
-                max_lag=args.max_lag,
+                max_lag=max_lag,
                 lookback=args.lookback,
                 recent=args.recent,
                 min_periods=args.min_periods,
             )
             qualifying = lagged.select_pairs(
-                ranking.pairs, min_abs_corr, args.min_edge, args.min_prior, args.stable_only
+                ranking.pairs, min_abs_corr, min_edge, args.min_prior, args.stable_only
             )
             selected = _top(qualifying, args.top, lagged.LAG_COLUMNS)
-            base = len(lagged.select_pairs(ranking.pairs, min_abs_corr, args.min_edge))
-            chance = lagged.chance_hits(ranking, min_abs_corr, args.min_edge)
+            base = len(lagged.select_pairs(ranking.pairs, min_abs_corr, min_edge))
+            chance = lagged.chance_hits(ranking, min_abs_corr, min_edge)
             table = report.format_lagged_table(selected)
             summary = report.lagged_summary_lines(
                 ranking, selected, qualifying, base, chance, min_abs_corr, out

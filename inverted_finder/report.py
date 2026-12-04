@@ -33,10 +33,10 @@ _LAG_HEADERS = [
 _LAG_LEGEND = (
     "leader/follower: the follower's return tracks the leader's from `days` days earlier\n"
     "strength: the weaker of corr and rank, so a few extreme days cannot carry a pair\n"
-    "corr: Pearson | rank: Spearman | day0/revrs/prior: strength for the same-day link, the reverse\n"
-    "direction, the window before | stab: same sign in the window before (50% by chance)\n"
-    "flip: same-day and lagged signs differ | p_val: of the rank correlation, two-sided\n"
-    "sidak: p_val under the Sidak threshold for the number of correlations tested"
+    "corr: Pearson | rank: Spearman | day0/revrs/prior: strength for the same-day link, the\n"
+    "reverse direction, the window before | stab: non-zero strength with the same sign in the\n"
+    "window before (50% by chance) | flip: same-day and lagged signs differ\n"
+    "p_val: of the rank correlation, two-sided | sidak: p_val under the Sidak threshold"
 )
 
 
@@ -136,7 +136,7 @@ def lagged_summary_lines(
     shown: pd.DataFrame,
     qualifying: pd.DataFrame,
     base: int,
-    chance: int,
+    chance: float | None,
     min_abs_corr: float | None,
     out_path=None,
 ) -> list[str]:
@@ -159,24 +159,38 @@ def lagged_summary_lines(
     else:
         sidak = "Sidak threshold: n/a, no correlation could be tested"
     significant = int(qualifying["significant_sidak"].sum())
-    chance_line = f"Chance check: {base:,} pairs reach the strength threshold"
+    passed = "pass the strength and edge filters"
     if min_abs_corr is not None:
-        chance_line = f"Chance check: {base:,} pairs reach strength {min_abs_corr:.2f}"
-    chance_line += (
-        f"; {chance:,} reach it in a copy of the same returns with no timing link "
-        "between tickers (if anything an overestimate)"
-    )
-    n_typical = int(shown["n"].median()) if len(shown) else 0
-    expected = len(shown) * lagged.prior_chance(n_typical, 0.2) if len(shown) else 0.0
+        passed = f"pass the strength {min_abs_corr:.2f} and edge filters"
+    if chance is None:
+        chance_line = (
+            f"Chance check: skipped, fewer than {lagged.MIN_CHANCE_TICKERS} tickers "
+            "(the copy would reuse the pair's own returns)"
+        )
+    else:
+        chance_line = (
+            f"Chance check: {base:,} pairs {passed}; about {_count(chance)} would pass in a copy "
+            "of the same returns with no timing link between tickers"
+        )
+    # The chance rate of a prior strength needs the prior window's own overlap,
+    # which is shorter when there was less history than a full window.
+    n_prior = (shown["n"] - (ranking.window_returns - ranking.prior_returns)).clip(lower=3)
+    expected = 0.0
+    if ranking.prior_returns:
+        expected = float(sum(lagged.prior_chance(int(n), 0.2) for n in n_prior))
     prior_strength = lagged.strength_of(shown["corr_lag_prior"], shown["corr_lag_prior_rank"])
     persistent = int((shown["stable"] & (prior_strength >= 0.2)).sum()) if len(shown) else 0
     leaders = shown["leader"].value_counts()
     persistence = (
         f"Of the {len(shown):,} shown: stable {int(shown['stable'].sum()):,} (50% by chance); "
-        f"same sign and prior strength >= 0.20: {persistent:,} (about {expected:.1f} by chance)"
+        f"same sign and prior strength >= 0.20: {persistent:,} "
+        f"(at most about {expected:.1f} by chance)"
     )
     if len(leaders):
-        persistence += f"; {len(leaders)} distinct leaders, most frequent {leaders.index[0]} ({int(leaders.iloc[0])} rows)"
+        persistence += (
+            f"; {len(leaders)} distinct leaders, most frequent {leaders.index[0]} "
+            f"({int(leaders.iloc[0])} rows)"
+        )
     shown_line = f"Showing {len(shown):,} of {len(qualifying):,} qualifying pairs"
     if out_path is not None:
         shown_line += f"; CSV written to {out_path}"
@@ -245,10 +259,16 @@ def _signed(value, digits: int) -> str:
 
 
 def _robust(pearson, rank) -> str:
-    """Signed robust strength: the weaker of the two, with the sign they share."""
+    """Signed robust strength: the weaker of the two, with the sign they share;
+    no sign when there is none (0 on a sign clash)."""
     if pd.isna(pearson) or pd.isna(rank):
         return "n/a"
-    return f"{float(np.sign(pearson)) * float(lagged.strength_of(pearson, rank)):+.3f}"
+    value = float(np.sign(pearson)) * float(lagged.strength_of(pearson, rank))
+    return f"{value:+.3f}" if value else "0.000"
+
+
+def _count(value: float) -> str:
+    return f"{value:,.0f}" if value >= 10 else f"{value:.1f}"
 
 
 def _percent(value) -> str:

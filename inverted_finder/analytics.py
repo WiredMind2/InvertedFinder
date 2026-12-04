@@ -84,6 +84,14 @@ def check_settings(lookback: int, recent: int, min_periods: int) -> None:
         )
 
 
+def check_thresholds(min_abs_corr: float | None, min_prior: float) -> None:
+    """Raise ValueError for a selection threshold outside 0..1."""
+    if min_abs_corr is not None and not 0.0 <= min_abs_corr <= 1.0:
+        raise ValueError("min_abs_corr must be between 0 and 1")
+    if not 0.0 <= min_prior <= 1.0:
+        raise ValueError("min_prior must be between 0 and 1")
+
+
 def rank_inverse_pairs(
     closes: pd.DataFrame,
     lookback: int = DEFAULT_LOOKBACK,
@@ -188,10 +196,7 @@ def select_pairs(
     numbered 1..K."""
     if top is not None and top < 1:
         raise ValueError("top must be at least 1")
-    if min_abs_corr is not None and not 0.0 <= min_abs_corr <= 1.0:
-        raise ValueError("min_abs_corr must be between 0 and 1")
-    if not 0.0 <= min_prior <= 1.0:
-        raise ValueError("min_prior must be between 0 and 1")
+    check_thresholds(min_abs_corr, min_prior)
     kept = pairs
     if min_abs_corr is not None:
         kept = kept[kept["corr"] <= -min_abs_corr]

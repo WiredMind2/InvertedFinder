@@ -5,8 +5,8 @@ the ranking window. A pair's leader, follower and lag are the combination with
 the highest robust strength: the weaker of the Pearson and the rank (Spearman)
 correlation, so a few extreme days cannot pass for a relationship. The same
 measure is used for the same-day link, the reverse direction and the equally
-long window before. A time-scrambled copy of the same returns says how many
-pairs reach a threshold by chance.
+long window before. A re-timed copy of the same returns says how many pairs
+reach a threshold without any timing link between tickers.
 """
 
 from dataclasses import dataclass, field
@@ -21,6 +21,7 @@ from .analytics import (
     DEFAULT_MIN_PERIODS,
     DEFAULT_RECENT,
     check_settings as check_window_settings,
+    check_thresholds as check_common_thresholds,
     correlation_stats,
     daily_returns,
     sidak_threshold,
@@ -30,6 +31,7 @@ DEFAULT_MAX_LAG = 5
 DEFAULT_MIN_STRENGTH = 0.3
 DEFAULT_MIN_EDGE = 0.0
 DEFAULT_MIN_PRIOR = 0.0
+MIN_CHANCE_TICKERS = 10
 NULL_SEED = 2026
 
 LAG_COLUMNS = [
@@ -100,7 +102,10 @@ def passes(
 ) -> np.ndarray:
     """Selection rule, shared by the real scan and the chance check: the
     lagged strength clears `min_abs_corr` and beats the same-day and the
-    reverse strength by `min_edge`. The edge must be verifiable."""
+    reverse strength by `min_edge`. The edge must be verifiable. The reverse
+    strength is the other direction at the same lag; the chosen direction
+    never loses to the other one's best lag, so with no edge the reverse term
+    adds nothing, and with one it rules out a link that is strong both ways."""
     strength = np.asarray(strength, dtype=float)
     same_day = np.asarray(same_day, dtype=float)
     reverse = np.asarray(reverse, dtype=float)
@@ -125,6 +130,15 @@ def check_settings(max_lag: int, lookback: int, recent: int, min_periods: int) -
             f"max_lag ({max_lag}) is too large for lookback ({lookback}) "
             f"and min_periods ({min_periods})"
         )
+
+
+def check_thresholds(
+    min_abs_corr: float | None, min_edge: float | None, min_prior: float
+) -> None:
+    """Raise ValueError for a selection threshold outside 0..1."""
+    check_common_thresholds(min_abs_corr, min_prior)
+    if min_edge is not None and not 0.0 <= min_edge <= 1.0:
+        raise ValueError("min_edge must be between 0 and 1")
 
 
 def rank_lagged_pairs(
@@ -155,7 +169,7 @@ def rank_lagged_pairs(
     size = len(tickers)
 
     now = _scan(window, max_lag, min_periods)
-    before = _scan(prior, max_lag, min_periods) if len(prior) else None
+    before = _scan(prior, max_lag, min_periods, same_day=False) if len(prior) else None
     best = _best(now, max_lag)
     leader, follower, lag_of = best.leader, best.follower, best.lag
 
@@ -170,6 +184,7 @@ def rank_lagged_pairs(
         sidak_alpha = sidak_threshold(alpha, best.correlations_tested)
         df = float(np.median(n)) - 2.0
         t_star = stats.t.isf(sidak_alpha / 2.0, df)
+        recent_returns = _recent_returns(closes, tickers, recent)
         pairs = pd.DataFrame(
             {
                 "leader": [tickers[k] for k in leader],
@@ -188,8 +203,8 @@ def rank_lagged_pairs(
                 "t_stat": t_stat,
                 "p_value": p_value,
                 "significant_sidak": p_value < sidak_alpha,
-                "ret_leader_recent": _recent_returns(closes, tickers, recent)[leader],
-                "ret_follower_recent": _recent_returns(closes, tickers, recent)[follower],
+                "ret_leader_recent": recent_returns[leader],
+                "ret_follower_recent": recent_returns[follower],
             }
         )
         prior_strength = strength_of(pairs["corr_lag_prior"], pairs["corr_lag_prior_rank"])
@@ -245,15 +260,10 @@ def select_pairs(
     top: int | None = None,
 ) -> pd.DataFrame:
     """Keep the pairs that pass `passes` (all of them when `min_abs_corr` is
-    None); only pairs whose prior-window strength has the same sign and is at
-    least `min_prior` if asked; at most `top`, numbered 1..K."""
-    for name, value in (
-        ("min_abs_corr", min_abs_corr),
-        ("min_edge", min_edge),
-        ("min_prior", min_prior),
-    ):
-        if value is not None and not 0.0 <= value <= 1.0:
-            raise ValueError(f"{name} must be between 0 and 1")
+    None; the edge still applies); only pairs whose prior-window strength has
+    the same sign and is at least `min_prior` if asked; at most `top`,
+    numbered 1..K."""
+    check_thresholds(min_abs_corr, min_edge, min_prior)
     if top is not None and top < 1:
         raise ValueError("top must be at least 1")
     kept = pairs[
@@ -283,48 +293,27 @@ def chance_hits(
     min_abs_corr: float | None = DEFAULT_MIN_STRENGTH,
     min_edge: float = DEFAULT_MIN_EDGE,
     seed: int = NULL_SEED,
-) -> int:
-    """Pairs that would reach the thresholds with no timing link between
-    tickers. Each ticker's returns are split into the part explained by the
-    market (the cross-sectional mean of the window) and the rest; the rest is
-    rotated by its own offset (never zero) and the market part is kept. That
-    preserves same-day co-movement, fat tails and volatility clusters, and
-    removes lead-lag between tickers. Each pair's same-day link is taken as
-    observed (it is symmetric and carries no timing)."""
-    window = ranking.window
-    min_periods = ranking.min_periods
-    real_same_day = strength_of(
-        _square(window, min_periods), _square(window.rank(), min_periods)
-    )
-    market = window.mean(axis=1)
-    betas = window.apply(lambda col: col.cov(market) / market.var()).fillna(0.0)
-    fitted = pd.DataFrame(
-        np.outer(market.to_numpy(dtype=float), betas.to_numpy(dtype=float)),
-        index=window.index,
-        columns=window.columns,
-    )
-    residual = window - fitted
-    rng = np.random.default_rng(seed)
-    offsets = rng.integers(1, len(window), size=window.shape[1])
-    scrambled = fitted + pd.DataFrame(
-        {t: np.roll(residual[t].to_numpy(), int(o)) for t, o in zip(window.columns, offsets)},
-        index=window.index,
-    )
-    scan = _scan(scrambled, ranking.max_lag, min_periods)
-    best = _best(scan, ranking.max_lag)
-    leader, follower, lag_of = best.leader, best.follower, best.lag
-    first, second = np.minimum(leader, follower), np.maximum(leader, follower)
-    return int(
-        passes(
-            strength_of(scan.lag_pearson, scan.lag_rank)[lag_of, leader, follower],
-            real_same_day[first, second],
-            strength_of(
-                scan.lag_pearson[lag_of, follower, leader], scan.lag_rank[lag_of, follower, leader]
-            ),
-            min_abs_corr,
-            min_edge,
-        ).sum()
-    )
+) -> float | None:
+    """Pairs that would pass the thresholds with no timing link between
+    tickers; None below MIN_CHANCE_TICKERS, where the copy's market part
+    would be made of the pair's own returns.
+
+    Each ticker's returns are split into the part explained by the market (the
+    cross-sectional mean of the window) and the rest; the rest is rotated by
+    its own offset (never zero) and the market part is kept. That preserves
+    same-day co-movement, fat tails and volatility clusters, and removes
+    lead-lag between tickers. A pair whose two offsets lie within `max_lag`
+    of each other would keep a shifted copy of its same-day link, so such
+    pairs are left out and the count is scaled up to all pairs. Each pair's
+    same-day link is taken as observed (it is symmetric and carries no
+    timing)."""
+    if ranking.retained < MIN_CHANCE_TICKERS:
+        return None
+    ok, uncollided, _, _ = _surrogate_hits(ranking, min_abs_corr, min_edge, seed)
+    eligible = int(uncollided.sum())
+    if not eligible:
+        return None
+    return int((ok & uncollided).sum()) * len(ok) / eligible
 
 
 def prior_chance(n: int, min_prior: float) -> float:
@@ -346,7 +335,9 @@ class _Best:
 
 
 def _best(scan: _Scan, max_lag: int) -> _Best:
-    """For every pair, the leader, follower and lag with the highest strength."""
+    """For every pair, the leader, follower and lag with the highest strength.
+    Exact ties go to the first lag and to the ticker that comes first
+    alphabetically as the leader."""
     strength = strength_of(scan.lag_pearson, scan.lag_rank)
     size = strength.shape[1]
     finite = np.isfinite(strength)
@@ -363,18 +354,18 @@ def _best(scan: _Scan, max_lag: int) -> _Best:
     return _Best(leader, follower, lag, correlations_tested, int(len(i) - tested.sum()))
 
 
-def _scan(window: pd.DataFrame, max_lag: int, min_periods: int, same_day: bool = True) -> _Scan:
+def _scan(
+    window: pd.DataFrame, max_lag: int, min_periods: int, same_day: bool = True
+) -> _Scan:
     # Each lag ranks its own aligned blocks, so the rank correlation is the
-    # true Spearman correlation of that sample.
+    # Spearman correlation of that sample.
     blocks = [
         (window.iloc[:-k].reset_index(drop=True), window.iloc[k:].reset_index(drop=True))
         for k in range(1, max_lag + 1)
     ]
     return _Scan(
         lag_pearson=np.stack([_between(lead, follow, min_periods) for lead, follow in blocks]),
-        lag_rank=np.stack(
-            [_between(lead.rank(), follow.rank(), min_periods) for lead, follow in blocks]
-        ),
+        lag_rank=np.stack([_rank_between(lead, follow, min_periods) for lead, follow in blocks]),
         same_day_pearson=_square(window, min_periods) if same_day else None,
         same_day_rank=_square(window.rank(), min_periods) if same_day else None,
     )
@@ -389,6 +380,56 @@ def _before_values(
     return before.lag_pearson[lag_of, leader, follower], before.lag_rank[lag_of, leader, follower]
 
 
+def _surrogate_hits(
+    ranking: LagRanking, min_abs_corr: float | None, min_edge: float, seed: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """For each tested pair (as leader and follower indices): whether it
+    passes on the re-timed copy, and whether the copy leaves its same-day
+    link where it was."""
+    window = ranking.window
+    real_same_day = strength_of(
+        _square(window, ranking.min_periods), _square(window.rank(), ranking.min_periods)
+    )
+    market = window.mean(axis=1)
+    betas = window.apply(lambda col: col.cov(market) / market.var()).fillna(0.0)
+    fitted = pd.DataFrame(
+        np.outer(market.to_numpy(dtype=float), betas.to_numpy(dtype=float)),
+        index=window.index,
+        columns=window.columns,
+    )
+    residual = window - fitted
+    rng = np.random.default_rng(seed)
+    offsets = rng.integers(1, len(window), size=window.shape[1])
+    scrambled = fitted + pd.DataFrame(
+        {t: np.roll(residual[t].to_numpy(), int(o)) for t, o in zip(window.columns, offsets)},
+        index=window.index,
+    )
+    scan = _scan(scrambled, ranking.max_lag, ranking.min_periods, same_day=False)
+    best = _best(scan, ranking.max_lag)
+    leader, follower, lag_of = best.leader, best.follower, best.lag
+    first, second = np.minimum(leader, follower), np.maximum(leader, follower)
+    ok = passes(
+        strength_of(scan.lag_pearson, scan.lag_rank)[lag_of, leader, follower],
+        real_same_day[first, second],
+        strength_of(
+            scan.lag_pearson[lag_of, follower, leader], scan.lag_rank[lag_of, follower, leader]
+        ),
+        min_abs_corr,
+        min_edge,
+    )
+    uncollided = _uncollided(offsets, len(window), ranking.max_lag)[leader, follower]
+    return ok, uncollided, leader, follower
+
+
+def _uncollided(offsets, size: int, max_lag: int) -> np.ndarray:
+    """For every ordered pair of tickers: whether rotating each by its own
+    offset keeps them more than `max_lag` apart, so that a same-day link
+    between them cannot reappear as a lagged one."""
+    offsets = np.asarray(offsets)
+    gap = (offsets[:, None] - offsets[None, :]) % size
+    return np.minimum(gap, size - gap) > max_lag
+
+
 def _between(lead: pd.DataFrame, follow: pd.DataFrame, min_periods: int) -> np.ndarray:
     """corr(lead[t], follow[t]) for every ordered pair: the row leads the
     column. All NaN when there is nothing to compare."""
@@ -400,6 +441,52 @@ def _between(lead: pd.DataFrame, follow: pd.DataFrame, min_periods: int) -> np.n
     return corr.loc[
         [f"{t}->" for t in lead.columns], [f"{t}<-" for t in lead.columns]
     ].to_numpy()
+
+
+def _rank_between(lead: pd.DataFrame, follow: pd.DataFrame, min_periods: int) -> np.ndarray:
+    """Spearman correlation for every ordered pair: the row leads the column.
+
+    Ranks come from the values each series has in its block. That is the
+    sample the pair shares only when both series are complete, so a series
+    with gaps is ranked again against every other one over the shared rows."""
+    # pandas hands out read-only views, hence the copy
+    ranks = _between(lead.rank(), follow.rank(), min_periods).copy()
+    for position, ticker in enumerate(lead.columns):
+        for block, other, leading in ((lead, follow, True), (follow, lead, False)):
+            present = block[ticker].notna()
+            if present.all() or not present.any():
+                continue
+            shared = _shared_rank_correlations(
+                block.loc[present, ticker], other.loc[present], min_periods
+            )
+            if leading:
+                ranks[position, :] = shared
+            else:
+                ranks[:, position] = shared
+    return ranks
+
+
+def _shared_rank_correlations(
+    values: pd.Series, others: pd.DataFrame, min_periods: int
+) -> np.ndarray:
+    """Rank correlation of the complete `values` with each column of `others`,
+    both ranked over the rows they share (NaN below `min_periods`)."""
+    out = np.full(others.shape[1], np.nan)
+    complete = ~others.isna().any()
+    if len(values) >= min_periods and complete.any():
+        x = values.rank().to_numpy(dtype=float)
+        matrix = others.loc[:, complete].rank().to_numpy(dtype=float)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x = (x - x.mean()) / x.std()
+            matrix = (matrix - matrix.mean(axis=0)) / matrix.std(axis=0)
+            out[complete.to_numpy()] = x @ matrix / len(x)
+    for position, name in enumerate(others.columns):
+        if complete[name]:
+            continue
+        both = others[name].notna()
+        if both.sum() >= min_periods:
+            out[position] = values[both].rank().corr(others.loc[both, name].rank())
+    return out
 
 
 def _square(block: pd.DataFrame, min_periods: int) -> np.ndarray:

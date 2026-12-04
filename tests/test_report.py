@@ -263,7 +263,7 @@ def test_lagged_table_robust_columns_follow_the_strength_rule():
     clash = report.format_lagged_table(_lagged_row(corr_same_day_rank=-0.4, corr_reverse_rank=float("nan")))
     row = clash.splitlines()[2].split()
 
-    assert row[7] == "+0.000"  # Pearson and rank disagree: no robust same-day link
+    assert row[7] == "0.000"  # Pearson and rank disagree: no robust same-day link, so no sign
     assert row[8] == "n/a"
     assert report.format_lagged_table(pd.DataFrame(columns=lagged.LAG_COLUMNS)) == "No pairs qualify with these settings."
 
@@ -271,46 +271,64 @@ def test_lagged_table_robust_columns_follow_the_strength_rule():
 def test_lagged_summary_states_tests_sidak_chance_and_persistence():
     ranking, shown, qualifying = _lagged_sample(top=2)
 
-    lines = report.lagged_summary_lines(ranking, shown, qualifying, base=4, chance=9, min_abs_corr=0.3, out_path="x.csv")
+    lines = report.lagged_summary_lines(ranking, shown, qualifying, base=4, chance=9.0, min_abs_corr=0.3, out_path="x.csv")
 
-    assert lines[0] == (
-        f"Delayed pairs: {ranking.correlations_tested} leader-follower-lag correlations tested "
-        f"(lags 1 to 5) across {ranking.retained} tickers"
+    assert lines[0] == "Delayed pairs: 100 leader-follower-lag correlations tested (lags 1 to 5) across 5 tickers"
+    assert lines[1] == (
+        f"Median of each pair's best strength: {ranking.median_strength:.3f} | Sidak threshold for 100 tests: "
+        f"p < 5.13e-04 (about |rank corr| >= {ranking.sidak_min_abs_corr:.3f}); "
+        f"{int(qualifying['significant_sidak'].sum())} of the {len(qualifying)} qualifying pairs clear it"
     )
-    assert lines[1].startswith(f"Median of each pair's best strength: {ranking.median_strength:.3f} | ")
-    assert f"Sidak threshold for {ranking.correlations_tested} tests: p < {ranking.sidak_alpha:.2e}" in lines[1]
-    assert lines[1].endswith(f"; {int(qualifying['significant_sidak'].sum())} of the {len(qualifying)} qualifying pairs clear it")
     assert lines[2] == (
-        "Chance check: 4 pairs reach strength 0.30; 9 reach it in a copy of the same returns "
-        "with no timing link between tickers (if anything an overestimate)"
+        "Chance check: 4 pairs pass the strength 0.30 and edge filters; about 9.0 would pass in a copy "
+        "of the same returns with no timing link between tickers"
     )
     counts = shown["leader"].value_counts()
     leaders = f"{len(counts)} distinct leaders, most frequent {counts.index[0]} ({int(counts.iloc[0])} rows)"
     assert re.match(
         rf"Of the 2 shown: stable \d+ \(50% by chance\); same sign and prior strength >= 0\.20: \d+ "
-        rf"\(about [\d.]+ by chance\); {re.escape(leaders)}",
+        rf"\(at most about [\d.]+ by chance\); {re.escape(leaders)}",
         lines[3],
     )
     assert lines[4].startswith("Ranking window: ") and lines[5].startswith("Prior window for stab: ")
     assert lines[6] == f"Showing 2 of {len(qualifying)} qualifying pairs; CSV written to x.csv"
 
 
+def test_lagged_summary_says_when_the_chance_check_is_skipped():
+    ranking, shown, qualifying = _lagged_sample(top=1)
+
+    lines = report.lagged_summary_lines(ranking, shown, qualifying, base=1, chance=None, min_abs_corr=0.3, out_path=None)
+
+    assert lines[2] == "Chance check: skipped, fewer than 10 tickers (the copy would reuse the pair's own returns)"
+
+
 def test_lagged_summary_without_shown_pairs_has_no_nan():
     ranking, _, qualifying = _lagged_sample(top=0)
     empty = pd.DataFrame(columns=lagged.LAG_COLUMNS)
 
-    lines = report.lagged_summary_lines(ranking, empty, qualifying, base=4, chance=9, min_abs_corr=None, out_path=None)
+    lines = report.lagged_summary_lines(ranking, empty, qualifying, base=4, chance=9.0, min_abs_corr=None, out_path=None)
 
     assert "nan" not in "\n".join(lines)
     assert lines[2] == (
-        "Chance check: 4 pairs reach the strength threshold; 9 reach it in a copy of the "
-        "same returns with no timing link between tickers (if anything an overestimate)"
+        "Chance check: 4 pairs pass the strength and edge filters; about 9.0 would pass in a copy of "
+        "the same returns with no timing link between tickers"
     )
     assert lines[3] == (
         "Of the 0 shown: stable 0 (50% by chance); same sign and prior strength >= 0.20: 0 "
-        "(about 0.0 by chance)"
+        "(at most about 0.0 by chance)"
     )
     assert lines[6] == f"Showing 0 of {len(qualifying)} qualifying pairs"
+
+
+def test_lagged_persistence_chance_uses_the_prior_windows_overlap():
+    ranking, shown, _ = _lagged_sample(top=1)
+    assert shown["n"].iloc[0] == 57  # 60 returns less the lag of 3
+    short_history = replace(ranking, prior_returns=15)  # the prior window holds only 12 shared returns
+
+    lines = report.lagged_summary_lines(short_history, shown, shown, base=1, chance=0.0, min_abs_corr=0.3, out_path=None)
+
+    # Over 12 returns a noise correlation clears 0.20 far more often than over 57 (0.27 against 0.07).
+    assert "same sign and prior strength >= 0.20: 1 (at most about 0.3 by chance)" in lines[3]
 
 
 def test_lagged_csv_round_trips_with_the_lagged_columns(tmp_path):

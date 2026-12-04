@@ -262,12 +262,21 @@ def test_min_prior_keeps_only_persistent_pairs():
     assert (chosen["corr_lag_prior"].abs() >= 0.5).all()
 
 
-def test_stable_only_and_top():
+def test_top_numbers_the_first_pairs():
     selected = lagged.select_pairs(_ranking(_lead_lag_returns()).pairs, min_abs_corr=0.3, top=1)
 
     assert len(selected) == 1
     assert selected["rank"].tolist() == [1]
     assert list(selected.columns) == lagged.LAG_COLUMNS
+
+
+def test_stable_only_drops_a_pair_whose_prior_window_disagrees():
+    leader = gbm_returns(1, N, vol=0.01)
+    flipped = np.concatenate([-_follows(leader[: N - L], 3), _follows(leader[N - L:], 3)])
+    pairs = _ranking({"LEAD": leader, "FOLL": _follows(leader, 3), "FLIP": flipped}).pairs
+
+    assert _chosen(pairs, min_abs_corr=0.3) == {"LEAD->FOLL", "LEAD->FLIP"}
+    assert _chosen(pairs, min_abs_corr=0.3, stable_only=True) == {"LEAD->FOLL"}
 
 
 def test_select_on_empty_ranking():
@@ -296,24 +305,94 @@ def test_short_history_ticker_gets_its_own_overlap():
     assert partial["n"] == expected
 
 
+def test_rank_correlation_is_exact_spearman_even_when_a_ticker_has_gaps():
+    closes = make_closes(_lead_lag_returns())
+    short = np.full(len(closes), np.nan)
+    short[-41:] = 100.0 * np.cumprod(1.0 + np.concatenate([[0.0], gbm_returns(17, 40)]))
+    closes["SHORT"] = short
+    ranking = lagged.rank_lagged_pairs(closes, lookback=L, max_lag=K, min_periods=30)
+    window = lagged.daily_returns(closes).iloc[1:].iloc[-L:]
+
+    for other in ("LEAD", "T0", "T2"):
+        row = _unordered_row(ranking.pairs, "SHORT", other)
+        lag = row["lag_days"]
+        lead = window[row["leader"]].iloc[:-lag].reset_index(drop=True)  # row i of the leader
+        follow = window[row["follower"]].iloc[lag:].reset_index(drop=True)  # pairs with row i of the follower
+        both = lead.notna() & follow.notna()
+
+        reference = stats.spearmanr(lead[both], follow[both])
+        assert row["n"] == int(both.sum())
+        assert row["corr_lag_rank"] == pytest.approx(reference.statistic, abs=1e-12)
+        assert row["p_value"] == pytest.approx(reference.pvalue, rel=1e-9)
+
+
 # --- chance check -----------------------------------------------------------
 
-def test_chance_check_is_zero_for_a_planted_relationship_only():
-    ranking = _ranking(_lead_lag_returns())
+def _planted_among_noise() -> lagged.LagRanking:
+    leader = gbm_returns(1, N, vol=0.01)
+    series = {"LEAD": leader, "FOLL": _follows(leader, 3)}
+    series.update({f"T{k:02d}": gbm_returns(200 + k, N) for k in range(10)})
+    return _ranking(series)
 
-    assert lagged.chance_hits(ranking, min_abs_corr=0.8) == 0
-    assert _chosen(ranking.pairs, min_abs_corr=0.8) == {"LEAD->FOLL"}
+
+def test_chance_check_counts_no_planted_relationship():
+    ranking = _planted_among_noise()
+
+    assert lagged.chance_hits(ranking, min_abs_corr=0.5) == 0.0
+    assert _chosen(ranking.pairs, min_abs_corr=0.5) == {"LEAD->FOLL"}
+    assert lagged.chance_hits(ranking, min_abs_corr=0.3) == lagged.chance_hits(ranking, min_abs_corr=0.3)
 
 
-def test_chance_check_is_deterministic_and_counts_something_for_noise():
-    ranking = _ranking(_lead_lag_returns())
+def test_chance_check_needs_ten_tickers():
+    # With few tickers the market part of the copy is largely the pair's own returns.
+    ranking = _ranking(_lead_lag_returns())  # 5 tickers
 
-    first = lagged.chance_hits(ranking, min_abs_corr=0.3)
-    second = lagged.chance_hits(ranking, min_abs_corr=0.3)
+    assert lagged.chance_hits(ranking, min_abs_corr=0.3) is None
 
-    assert isinstance(first, int)
-    assert first == second
-    assert first <= 10  # C(5, 2)
+
+def test_chance_check_matches_the_real_count_on_unrelated_tickers():
+    ranking = _ranking({f"T{k:02d}": gbm_returns(300 + k, N) for k in range(30)})
+
+    real = len(lagged.select_pairs(ranking.pairs, min_abs_corr=0.3))
+    chance = lagged.chance_hits(ranking, min_abs_corr=0.3)
+
+    assert 0.6 * real <= chance <= 1.6 * real  # 63 real against 69 when this test was written
+
+
+def test_chance_check_leaves_out_pairs_that_keep_a_shifted_same_day_link():
+    # POS and NEG share a factor the same day that the market pulls apart, so
+    # their robust same-day strength is low while their residual link is
+    # strong. Rotated by offsets within the lag range, that link reappears as
+    # a lagged one: an artifact of the copy, which must not be counted.
+    rng = np.random.default_rng(5)
+    market, shared = 0.01 * rng.standard_normal(N), 0.01 * rng.standard_normal(N)
+    series = {f"T{k:02d}": market + gbm_returns(400 + k, N) for k in range(10)}
+    series["POS"] = market + 1.5 * shared + gbm_returns(401, N)
+    series["NEG"] = -market + 1.5 * shared + gbm_returns(402, N)
+    ranking = _ranking(series)
+    low, high = ranking.window.columns.get_loc("NEG"), ranking.window.columns.get_loc("POS")
+
+    def artifact(seed):
+        ok, uncollided, leader, follower = lagged._surrogate_hits(ranking, 0.3, 0.0, seed)
+        the_pair = ((leader == low) & (follower == high)) | ((leader == high) & (follower == low))
+        passed = ok[the_pair]
+        return bool(passed[0] and not uncollided[the_pair][0]), ok, uncollided
+
+    seed = next((s for s in range(60) if artifact(s)[0]), None)  # 1 when this test was written
+    assert seed is not None, "the pair never kept a shifted copy of its same-day link"
+    _, ok, uncollided = artifact(seed)
+    assert ok.sum() > (ok & uncollided).sum()
+    assert lagged.chance_hits(ranking, min_abs_corr=0.3, seed=seed) == pytest.approx(
+        (ok & uncollided).sum() * len(ok) / uncollided.sum()
+    )
+
+
+def test_uncollided_pairs_stay_more_than_the_max_lag_apart():
+    far = lagged._uncollided(np.array([10, 12, 80]), 126, 5)
+
+    assert far.tolist() == [[False, False, True], [False, False, True], [True, True, False]]
+    # 124 is three days before 1 once the window wraps around.
+    assert lagged._uncollided(np.array([1, 124]), 126, 5).tolist() == [[False, False], [False, False]]
 
 
 def test_prior_chance_is_one_tail_of_the_null():
@@ -355,3 +434,5 @@ def test_rejects_unusable_settings():
         lagged.select_pairs(pairs, min_prior=2.0)
     with pytest.raises(ValueError, match="top must be at least 1"):
         lagged.select_pairs(pairs, top=0)
+    with pytest.raises(ValueError, match="min_edge must be between 0 and 1"):
+        lagged.check_thresholds(0.3, 2.0, 0.0)  # the check the command line runs before downloading
