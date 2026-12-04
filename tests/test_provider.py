@@ -1,5 +1,6 @@
 import logging
 
+import numpy as np
 import pandas as pd
 import pytest
 from yfinance.exceptions import YFRateLimitError
@@ -45,6 +46,31 @@ def _no_sleep(*args, **kwargs):
 
 
 # --- shape of the result ----------------------------------------------------
+
+def test_rows_where_no_ticker_has_a_close_are_dropped_at_the_ends(monkeypatch):
+    # 2026-12-03: Yahoo returned an empty row for that day at 21:00 New York time.
+    dates = pd.to_datetime(["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"])
+    frame = _yf_frame({"AAPL": [np.nan, 100.0, 101.0, np.nan], "MSFT": [np.nan, 10.0, 11.0, np.nan]}, dates)
+
+    monkeypatch.setattr(provider, "_download", _serve([frame])[1])
+
+    closes, missing = provider.fetch_closes(["AAPL", "MSFT"], "2026-11-01", "2026-11-06")
+
+    assert closes["AAPL"].tolist() == [100.0, 101.0]
+    assert closes.index.tolist() == list(dates[1:3])
+    assert missing == []
+
+
+def test_a_day_without_prices_in_the_middle_is_kept(monkeypatch):
+    frame = _yf_frame({"AAPL": [100.0, np.nan, 103.0]})  # removing it would join two returns into one
+    monkeypatch.setattr(provider, "_download", _serve([frame])[1])
+
+    closes, missing = provider.fetch_closes(["AAPL"], "2026-11-01", "2026-11-05")
+
+    assert closes["AAPL"].tolist()[:1] == [100.0] and np.isnan(closes["AAPL"].iloc[1])
+    assert closes["AAPL"].tolist()[2:] == [103.0]
+    assert len(closes) == 3
+
 
 def test_fetch_closes_returns_wide_close_frame(monkeypatch):
     frame = _yf_frame({"MSFT": [100.0, 101.0, 102.0], "AAPL": [200.0, 201.0, 202.0]})

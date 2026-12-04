@@ -1,3 +1,5 @@
+import threading
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -324,6 +326,54 @@ def test_rank_correlation_is_exact_spearman_even_when_a_ticker_has_gaps():
         assert row["n"] == int(both.sum())
         assert row["corr_lag_rank"] == pytest.approx(reference.statistic, abs=1e-12)
         assert row["p_value"] == pytest.approx(reference.pvalue, rel=1e-9)
+
+
+def test_rank_correlation_stays_exact_when_every_ticker_misses_a_day():
+    closes = make_closes(_lead_lag_returns())
+    closes.iloc[-2] = np.nan  # Yahoo without one day's close for the whole market
+    ranking = lagged.rank_lagged_pairs(closes, lookback=L, max_lag=K, min_periods=30)
+    window = ranking.window
+
+    for leader, follower in (("LEAD", "FOLL"), ("T0", "T1")):
+        row = _unordered_row(ranking.pairs, leader, follower)
+        lag = row["lag_days"]
+        lead = window[row["leader"]].iloc[:-lag].reset_index(drop=True)
+        follow = window[row["follower"]].iloc[lag:].reset_index(drop=True)
+        both = lead.notna() & follow.notna()
+
+        # One close set to NaN costs two returns, and the lag only shortens
+        # the side of the ticker that leads... here every ticker loses both.
+        assert row["n"] == int(both.sum()) == L - lag - 2
+        reference = stats.spearmanr(lead[both], follow[both])
+        assert row["corr_lag_rank"] == pytest.approx(reference.statistic, abs=1e-12)
+
+
+def test_many_tickers_with_gaps_do_not_slow_the_chance_check():
+    # 2026-12-03: Yahoo returned no close at all for that day, every ticker
+    # became "gappy" at once and the re-timed copy scattered those gaps; the
+    # rank correlations then took minutes for 500 tickers.
+    length = 2 * 126 + 30
+    series = {f"T{k:03d}": gbm_returns(700 + k, length) for k in range(80)}
+    for name in ("S0", "S1", "S2"):  # a few short histories on top
+        short = np.full(length + 1, np.nan)  # one price per return, plus the starting price
+        short[-81:] = 100.0 * np.cumprod(1.0 + np.concatenate([[0.0], gbm_returns(710 + int(name[1]), 80)]))
+        series[name] = short
+    closes = make_closes({name: values for name, values in series.items() if name not in ("S0", "S1", "S2")})
+    for name in ("S0", "S1", "S2"):
+        closes[name] = series[name]
+    closes.iloc[-1] = np.nan
+    ranking = lagged.rank_lagged_pairs(closes)
+    assert len(ranking.excluded) == 0 and ranking.retained == 83
+
+    done, result = threading.Event(), {}
+
+    def run():
+        result["chance"] = lagged.chance_hits(ranking)
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert done.wait(20), "the chance check needed more than 20 seconds for 83 tickers"
+    assert result["chance"] is not None
 
 
 # --- chance check -----------------------------------------------------------

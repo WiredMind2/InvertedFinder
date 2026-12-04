@@ -20,8 +20,12 @@ CLI, no API key.
 
 ## Conventions
 
-- Data lives in `data/` (gitignored): `sp500.csv` (constituent cache),
-  `inverse_pairs.csv` and `lagged_pairs.csv` (latest scan of each mode).
+- Data lives in `data/` (gitignored): `sp500.csv` (constituent cache) and, per
+  output name (`inverse_pairs`, `lagged_pairs`, or any `--out` stem), four
+  files that a scan replaces whole at each run: `<name>.csv` (top rows),
+  `<name>.all.csv` (every tested pair with a `qualifying` flag),
+  `<name>.closes.csv` (the closes it used) and `<name>.meta.json` (settings,
+  windows, counts; written last). Only the latest scan per name is kept.
 - Pure logic (analytics, lagged, report, universe parsing) is network-free and
   unit-tested; network code (`provider.fetch_closes`, the Wikipedia fetch in
   `universe.py`) is a thin wrapper. Tests never touch the network.
@@ -29,7 +33,10 @@ CLI, no API key.
   split/dividend-adjusted. yfinance logs per-symbol failures instead of
   raising them: a symbol Yahoo does not know comes back as an all-NaN or
   absent column and is reported as missing, not retried. A rate limit is
-  detected from the reasons yfinance logs and only then retried. Unofficial
+  detected from the reasons yfinance logs and only then retried. The day's
+  data moves in the evening (2026-12-03: the whole market's last close was
+  missing at 21:00 and back at 23:16), so rows where no ticker has a close
+  are dropped and business days without prices draw a warning. Unofficial
   endpoint: it can change without notice.
 - The Wikipedia S&P 500 list needs a descriptive `User-Agent`; a damaged
   cache or a failed download falls back to the dated snapshot
@@ -39,10 +46,12 @@ CLI, no API key.
   inverse mode.
 - Delayed mode ranks by robust strength (the weaker of Pearson and Spearman,
   0 on a sign clash), takes significance from the rank correlation (exact
-  Spearman; a ticker with gaps is ranked again over the rows it shares), and
-  applies the edge filter to robust strengths on both sides. `stable` (same
-  sign in the prior window) is a coin flip by chance: the prior magnitude and
-  the chance check are the evidence.
+  Spearman: series are grouped by where they have values and every group of
+  leaders is ranked against every group of followers; a ranking per pair went
+  quadratic when the whole market missed a day), and applies the edge filter
+  to robust strengths on both sides. `stable` (same sign in the prior window)
+  is a coin flip by chance: the prior magnitude and the chance check are the
+  evidence.
 - The chance check counts a pair only when the two tickers' rotations stay
   more than `max_lag` apart, because otherwise the pair keeps a shifted copy
   of its same-day link (713 of 957 "chance" hits were that artifact), and it

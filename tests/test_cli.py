@@ -1,3 +1,4 @@
+import json
 import re
 import warnings
 from datetime import date
@@ -266,6 +267,39 @@ def test_intraday_note_only_while_the_us_session_is_open():
     assert cli.intraday_note(stale, now=at("14:00")) == ""
 
 
+def test_missing_business_days_after_the_last_close():
+    days = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"]  # Monday to Thursday
+    closes = pd.DataFrame({"A": [1.0, 2.0, 3.0, 4.0]}, index=pd.to_datetime(days))
+
+    def at(clock):
+        return pd.Timestamp(clock, tz="America/New_York")
+
+    assert cli.missing_days(closes.iloc[:-1], now=at("2026-12-03 21:00")) == ["2026-12-03"]
+    assert cli.missing_days(closes.iloc[:-1], now=at("2026-12-03 10:00")) == []  # today's bar has not closed
+    assert cli.missing_days(closes.iloc[:-1], now=at("2026-12-07 21:00")) == [
+        "2026-12-03", "2026-12-04", "2026-12-07",
+    ]
+    assert cli.missing_days(closes.iloc[:-1], now=at("2026-12-05 12:00")) == ["2026-12-03", "2026-12-04"]
+    assert cli.missing_days(closes, now=at("2026-12-03 21:00")) == []
+
+
+def test_warns_when_business_days_after_the_last_close_have_no_prices(
+    monkeypatch, no_sp500_download, capsys, tmp_path
+):
+    closes = make_closes({"AAPL": gbm_returns(1, 300), "MSFT": gbm_returns(2, 300)}, start="2025-01-02")
+    closes = closes.loc[:"2026-01-06"]
+    monkeypatch.setattr(provider, "fetch_closes", lambda tickers, start, end: (closes[list(tickers)], []))
+
+    assert cli.main(["--tickers", "AAPL,MSFT", "--out", str(tmp_path / OUT)]) == 0
+
+    days = cli.missing_days(closes)
+    assert days
+    unit = "business day" if len(days) == 1 else "business days"
+    assert capsys.readouterr().err.splitlines() == [
+        f"warning: Yahoo returned no prices for {len(days)} {unit} ending {days[-1]}; the scan ends on 2026-01-06"
+    ]
+
+
 # --- failure paths ----------------------------------------------------------
 
 def test_download_failure_exits_non_zero_with_one_line(fake_market, monkeypatch, capsys):
@@ -342,6 +376,7 @@ def test_warnings_print_as_one_line_and_the_hook_is_restored(monkeypatch, fake_m
 def test_rate_limit_warning_reaches_the_user(monkeypatch, no_sp500_download, capsys, tmp_path):
     def limited_fetch(tickers, start, end):
         closes = make_closes({t: gbm_returns(_seed(t), 400) for t in tickers if t != "AAPL"})
+        closes.index = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=len(closes))
         warnings.warn("Yahoo rate limit: 1 tickers still without data after 4 attempts")
         return closes, ["AAPL"]
 
@@ -519,3 +554,77 @@ def test_min_prior_in_inverse_mode(fake_market, no_sp500_download, tmp_path):
     assert back["stable"].all()
     assert (back["corr_prior"].abs() >= 0.5).all()
     assert {"SH", "SPY"} <= set(back["ticker_a"]) | set(back["ticker_b"])
+
+
+# --- files a scan leaves besides its top rows ---------------------------------
+
+@pytest.mark.parametrize(
+    "mode, columns, tickers, tested",
+    [("inverse", analytics.REPORT_COLUMNS, "SPY,SH,AAPL,MSFT,XOM", 10),
+     ("lagged", lagged.LAG_COLUMNS, LAGGED_TICKERS, 100)],
+)
+def test_scan_keeps_every_pair_the_prices_and_the_settings(
+    fake_market, no_sp500_download, tmp_path, mode, columns, tickers, tested
+):
+    out = tmp_path / "pairs.csv"
+
+    assert cli.main(["--mode", mode, "--tickers", tickers, "--top", "2", "--out", str(out)]) == 0
+
+    everything = pd.read_csv(out.with_suffix(".all.csv"))
+    assert list(everything.columns) == [c for c in columns if c != "rank"] + ["qualifying"]
+    assert len(everything) == 10  # every pair of the 5 tickers was tested
+    assert everything["qualifying"].dtype == bool
+    kept = everything[everything["qualifying"]].drop(columns="qualifying")
+    top = pd.read_csv(out).drop(columns="rank")  # the top rows are the first qualifying pairs
+    assert kept.head(2).reset_index(drop=True).equals(top)
+
+    closes = pd.read_csv(out.with_suffix(".closes.csv"), index_col=0)
+    assert set(closes.columns) == set(tickers.split(","))
+    assert len(closes) == 401  # every close the fake market served
+
+    meta = json.loads(out.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    assert meta["mode"] == mode
+    assert re.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", meta["generated_at"])
+    assert meta["settings"]["top"] == 2
+    assert meta["settings"]["lookback"] == 126
+    assert meta["settings"]["min_abs_corr"] == (0.3 if mode == "lagged" else 0.0)
+    assert meta["windows"]["ranking"]["returns"] == 126
+    assert meta["windows"]["prior"]["returns"] == 126
+    assert re.match(r"\d{4}-\d{2}-\d{2}$", meta["windows"]["ranking"]["start"])
+    assert meta["tested"]["count"] == tested
+    assert meta["tested"]["retained_tickers"] == 5
+    assert meta["qualifying"] == int(everything["qualifying"].sum())
+    assert meta["shown"] == len(top)
+    assert meta["significant"] == int(everything[everything["qualifying"]]["significant_sidak"].sum())
+    assert meta["prices"]["last_bar_forming"] is False  # the fake market ends after today
+    assert meta["prices"]["missing_days"] == []
+    assert meta["files"] == {"top": "pairs.csv", "all": "pairs.all.csv", "closes": "pairs.closes.csv"}
+
+
+def test_sidecar_files_sit_next_to_a_custom_out_path(fake_market, no_sp500_download, tmp_path):
+    out = tmp_path / "results" / "deep" / "mine.csv"
+
+    assert cli.main(["--tickers", "SPY,SH,AAPL", "--out", str(out)]) == 0
+
+    assert sorted(p.name for p in out.parent.iterdir()) == [
+        "mine.all.csv", "mine.closes.csv", "mine.csv", "mine.meta.json",
+    ]
+    assert list(pd.read_csv(out).columns) == analytics.REPORT_COLUMNS  # the top rows file is as before
+
+
+def test_a_scan_without_qualifying_pairs_still_keeps_every_pair(monkeypatch, tmp_path):
+    same_everywhere = gbm_returns(1, 400)
+
+    def fake_download(tickers, start, end, **kwargs):
+        closes = make_closes({t: same_everywhere for t in tickers}, start="2025-01-02")
+        return _yf_shaped(closes, list(tickers)), []
+
+    monkeypatch.setattr(provider, "_download", fake_download)
+    out = tmp_path / OUT
+
+    assert cli.main(["--tickers", "AAPL,MSFT,XOM", "--out", str(out)]) == 0
+
+    everything = pd.read_csv(out.with_suffix(".all.csv"))
+    assert len(everything) == 3 and not everything["qualifying"].any()  # perfect pairs, none inverse
+    assert pd.read_csv(out).empty
+    assert json.loads(out.with_suffix(".meta.json").read_text(encoding="utf-8"))["qualifying"] == 0

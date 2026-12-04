@@ -285,7 +285,7 @@ def select_pairs(
         kept = kept[kept["stable"]]
     kept = kept.head(top).copy()
     kept.insert(0, "rank", range(1, len(kept) + 1))
-    return kept.reset_index(drop=True)[LAG_COLUMNS]
+    return kept[LAG_COLUMNS]  # the index still points into `pairs`
 
 
 def chance_hits(
@@ -355,7 +355,7 @@ def _best(scan: _Scan, max_lag: int) -> _Best:
 
 
 def _scan(
-    window: pd.DataFrame, max_lag: int, min_periods: int, same_day: bool = True
+    window: pd.DataFrame, max_lag: int, min_periods: int, same_day: bool = True, exact_ranks: bool = True
 ) -> _Scan:
     # Each lag ranks its own aligned blocks, so the rank correlation is the
     # Spearman correlation of that sample.
@@ -365,7 +365,9 @@ def _scan(
     ]
     return _Scan(
         lag_pearson=np.stack([_between(lead, follow, min_periods) for lead, follow in blocks]),
-        lag_rank=np.stack([_rank_between(lead, follow, min_periods) for lead, follow in blocks]),
+        lag_rank=np.stack(
+            [_rank_between(lead, follow, min_periods, exact_ranks) for lead, follow in blocks]
+        ),
         same_day_pearson=_square(window, min_periods) if same_day else None,
         same_day_rank=_square(window.rank(), min_periods) if same_day else None,
     )
@@ -404,7 +406,12 @@ def _surrogate_hits(
         {t: np.roll(residual[t].to_numpy(), int(o)) for t, o in zip(window.columns, offsets)},
         index=window.index,
     )
-    scan = _scan(scrambled, ranking.max_lag, ranking.min_periods, same_day=False)
+    # The rotations scatter every gap to its own row, so an exact ranking per
+    # pair would cost a block per pair here; the approximation is far below
+    # the noise of a null model.
+    scan = _scan(
+        scrambled, ranking.max_lag, ranking.min_periods, same_day=False, exact_ranks=False
+    )
     best = _best(scan, ranking.max_lag)
     leader, follower, lag_of = best.leader, best.follower, best.lag
     first, second = np.minimum(leader, follower), np.maximum(leader, follower)
@@ -443,50 +450,51 @@ def _between(lead: pd.DataFrame, follow: pd.DataFrame, min_periods: int) -> np.n
     ].to_numpy()
 
 
-def _rank_between(lead: pd.DataFrame, follow: pd.DataFrame, min_periods: int) -> np.ndarray:
+def _rank_between(
+    lead: pd.DataFrame, follow: pd.DataFrame, min_periods: int, exact: bool = True
+) -> np.ndarray:
     """Spearman correlation for every ordered pair: the row leads the column.
 
-    Ranks come from the values each series has in its block. That is the
-    sample the pair shares only when both series are complete, so a series
-    with gaps is ranked again against every other one over the shared rows."""
-    # pandas hands out read-only views, hence the copy
-    ranks = _between(lead.rank(), follow.rank(), min_periods).copy()
-    for position, ticker in enumerate(lead.columns):
-        for block, other, leading in ((lead, follow, True), (follow, lead, False)):
-            present = block[ticker].notna()
-            if present.all() or not present.any():
+    Spearman ranks the rows a pair shares, so with gaps the exact value needs
+    a ranking per pair. `exact` groups the series by where they have values
+    and ranks every group of leaders against every group of followers over
+    the rows that pair of groups shares: a handful of blocks for a market
+    that misses a day, exact for every pair. Without it each series is ranked
+    over its own values once: the same thing when nothing is missing, a small
+    approximation otherwise, and the only cheap option when every series has
+    gaps of its own, as in the re-timed copy."""
+    if not exact or lead.empty:
+        return _between(lead.rank(), follow.rank(), min_periods)
+    ranks = np.full((lead.shape[1], lead.shape[1]), np.nan)
+    for lead_rows, lead_cols in _group_by_pattern(lead):
+        for follow_rows, follow_cols in _group_by_pattern(follow):
+            rows = lead_rows & follow_rows
+            if rows.sum() < min_periods:
                 continue
-            shared = _shared_rank_correlations(
-                block.loc[present, ticker], other.loc[present], min_periods
+            ranks[np.ix_(lead_cols, follow_cols)] = _correlation(
+                lead.iloc[rows, lead_cols].rank().to_numpy(dtype=float),
+                follow.iloc[rows, follow_cols].rank().to_numpy(dtype=float),
             )
-            if leading:
-                ranks[position, :] = shared
-            else:
-                ranks[:, position] = shared
     return ranks
 
 
-def _shared_rank_correlations(
-    values: pd.Series, others: pd.DataFrame, min_periods: int
-) -> np.ndarray:
-    """Rank correlation of the complete `values` with each column of `others`,
-    both ranked over the rows they share (NaN below `min_periods`)."""
-    out = np.full(others.shape[1], np.nan)
-    complete = ~others.isna().any()
-    if len(values) >= min_periods and complete.any():
-        x = values.rank().to_numpy(dtype=float)
-        matrix = others.loc[:, complete].rank().to_numpy(dtype=float)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            x = (x - x.mean()) / x.std()
-            matrix = (matrix - matrix.mean(axis=0)) / matrix.std(axis=0)
-            out[complete.to_numpy()] = x @ matrix / len(x)
-    for position, name in enumerate(others.columns):
-        if complete[name]:
-            continue
-        both = others[name].notna()
-        if both.sum() >= min_periods:
-            out[position] = values[both].rank().corr(others.loc[both, name].rank())
-    return out
+def _group_by_pattern(block: pd.DataFrame) -> list[tuple[np.ndarray, list[int]]]:
+    """Columns of `block` grouped by where they have values: the shared
+    pattern of the group, and the positions of its columns."""
+    present = block.notna().to_numpy()
+    groups: dict[bytes, list[int]] = {}
+    for position in range(block.shape[1]):
+        groups.setdefault(present[:, position].tobytes(), []).append(position)
+    return [(present[:, columns[0]], columns) for columns in groups.values()]
+
+
+def _correlation(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Pearson correlation of every column of `left` with every column of
+    `right`, over the rows both have (all of them: NaN for a constant column)."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        left = (left - left.mean(axis=0)) / left.std(axis=0)
+        right = (right - right.mean(axis=0)) / right.std(axis=0)
+        return left.T @ right / len(left)
 
 
 def _square(block: pd.DataFrame, min_periods: int) -> np.ndarray:

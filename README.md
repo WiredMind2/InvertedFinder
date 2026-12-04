@@ -130,6 +130,22 @@ same-day link (`day0`), the reverse direction (`revrs`) and the prior window
 in `day0`, `revrs` or `prior` means Pearson and rank disagreed in sign, so
 there is no robust link there.
 
+### Files a scan leaves
+
+Each run writes four files for its output name (default
+`data/inverse_pairs.csv` or `data/lagged_pairs.csv`; any `--out` path gives
+one more set), replaced whole at each run:
+
+| File | Content |
+|------|---------|
+| `<name>.csv` | the top `--top` rows, as printed |
+| `<name>.all.csv` | every tested pair in ranking order (about 125,000 rows for the S&P 500, 24 MB or 38 MB), with a `qualifying` flag that is true for the pairs the run's filters kept |
+| `<name>.closes.csv` | the adjusted closes the scan used, one column per ticker |
+| `<name>.meta.json` | the mode, settings, both windows, what was tested, the run time, and whether the last bar was still forming |
+
+Only the latest scan per name is kept; use a different `--out` name to keep
+a scan.
+
 ### Example: inverse mode
 
 Real output on 2026-12-03 for the S&P 500, window 2026-06-05 to 2026-12-03
@@ -297,6 +313,13 @@ docs/work/                work register (stories, definition of done)
   retried up to 4 attempts (waits of 2, 4 and 8 seconds); if some are still
   missing the run continues with a warning, and if all are, it fails. Being
   unofficial, the API can change without notice.
+- **The day's data moves in the evening.** Observed on 2026-12-03 for the S&P
+  500: the 18:40 download had that day's close for all 503 tickers, the 21:00
+  download had it for none, and the 23:16 download had it again with one
+  ticker gone entirely (TECH) and small changes elsewhere (501 then 500
+  retained tickers). A scan drops rows where no ticker has a close and warns
+  when business days after the last close have no prices; compare scans run
+  at the same time of day.
 
 ## Work register
 

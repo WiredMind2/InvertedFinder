@@ -5,6 +5,9 @@ keeps the canonical column names and full-precision values. The inverse mode
 and the delayed mode each have their own columns, legend and summary.
 """
 
+import json
+import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -210,8 +213,78 @@ def write_csv(selected: pd.DataFrame, path, columns: list[str] = REPORT_COLUMNS)
     """Write the selection as UTF-8 CSV, creating parent directories."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    selected[columns].to_csv(path, index=False, encoding="utf-8")
+
+    def write(target):
+        selected[columns].to_csv(target, index=False, encoding="utf-8")
+
+    _replace(path, write)
     return path
+
+
+def write_full_results(
+    pairs: pd.DataFrame,
+    qualifying: pd.DataFrame,
+    closes: pd.DataFrame,
+    out,
+    columns: list[str],
+    meta: dict,
+) -> dict[str, Path]:
+    """Write what a scan leaves besides its top rows: every tested pair in
+    ranking order, flagged `qualifying` when the run's filters kept it
+    (`<stem>.all.csv`), the closes the scan used (`<stem>.closes.csv`) and its
+    settings (`<stem>.meta.json`, written last: a reader that finds it can
+    count on the other files being complete). Returns the four paths."""
+    out = Path(out)
+    table = pairs.copy()
+    table["qualifying"] = table.index.isin(qualifying.index)
+    everything = table[[c for c in columns if c != "rank"] + ["qualifying"]]
+    paths = {
+        "top": out,
+        "all": out.with_suffix(".all.csv"),
+        "closes": out.with_suffix(".closes.csv"),
+        "meta": out.with_suffix(".meta.json"),
+    }
+    for path in paths.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write_all(target):
+        everything.to_csv(target, index=False, encoding="utf-8")
+
+    def write_closes(target):
+        closes.to_csv(target, index_label="Date")
+
+    def write_meta(target):
+        described = {
+            **meta,
+            "files": {name: path.name for name, path in paths.items() if name != "meta"},
+        }
+        target.write_text(json.dumps(described, indent=2, default=str) + "\n", encoding="utf-8")
+
+    _replace(paths["all"], write_all)
+    _replace(paths["closes"], write_closes)
+    _replace(paths["meta"], write_meta)
+    return paths
+
+
+REPLACE_ATTEMPTS = 5  # a browser or a server may hold the file for a moment (Windows refuses to swap it then)
+
+
+def _replace(path: Path, write) -> None:
+    """Write through a temporary file and swap it in, so nothing ever reads a
+    half-written scan."""
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        write(temporary)
+        for attempt in range(REPLACE_ATTEMPTS):
+            try:
+                os.replace(temporary, path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _render(headers: list[str], rows: list[list[str]], legend: str) -> str:

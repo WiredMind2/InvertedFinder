@@ -7,7 +7,7 @@ directions. `lagged` ranks delayed pairs: one ticker follows another.
 import argparse
 import sys
 import warnings
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -132,10 +132,26 @@ def fetch_window(lookback: int, today: date | None = None) -> tuple[str, str]:
 
 def intraday_note(closes: pd.DataFrame, now=None) -> str:
     """A note when the last bar is today's and the US session has not closed."""
+    return "; last bar is today's, still forming" if is_forming(closes, now) else ""
+
+
+def is_forming(closes: pd.DataFrame, now=None) -> bool:
+    """Whether the last bar is today's and the US session has not closed."""
     now = now or pd.Timestamp.now(tz=MARKET_TZ)
-    if closes.index[-1].date() == now.date() and now.hour < MARKET_CLOSE_HOUR:
-        return "; last bar is today's, still forming"
-    return ""
+    return closes.index[-1].date() == now.date() and now.hour < MARKET_CLOSE_HOUR
+
+
+def missing_days(closes: pd.DataFrame, now=None) -> list[str]:
+    """Business days after the last close that should have closed by now and
+    have no prices. A market holiday looks the same; the scan cannot tell."""
+    now = now or pd.Timestamp.now(tz=MARKET_TZ)
+    last = pd.Timestamp(closes.index[-1].date())
+    until = pd.Timestamp(now.date())
+    if now.hour < MARKET_CLOSE_HOUR:  # today's bar has not closed yet
+        until -= pd.Timedelta(days=1)
+    if last >= until:
+        return []
+    return [f"{day:%Y-%m-%d}" for day in pd.bdate_range(last + pd.Timedelta(days=1), until)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -169,6 +185,14 @@ def _run(args: argparse.Namespace) -> int:
             analytics.check_thresholds(min_abs_corr, args.min_prior)
         tickers = _universe(args)
         closes, missing = provider.fetch_closes(tickers, *fetch_window(args.lookback))
+        gaps = missing_days(closes)
+        if gaps:
+            unit = "business day" if len(gaps) == 1 else "business days"
+            warnings.warn(
+                f"Yahoo returned no prices for {len(gaps)} {unit} ending {gaps[-1]}; "
+                f"the scan ends on {closes.index[-1]:%Y-%m-%d}"
+            )
+        chance = None
         if lagged_mode:
             ranking = lagged.rank_lagged_pairs(
                 closes,
@@ -217,12 +241,88 @@ def _run(args: argparse.Namespace) -> int:
         )
         print(table)
         report.write_csv(selected, out, columns)
+        report.write_full_results(
+            ranking.pairs,
+            qualifying,
+            closes,
+            out,
+            columns,
+            _scan_meta(
+                args, ranking, closes, missing, min_abs_corr, min_edge, max_lag,
+                forming=is_forming(closes), gaps=gaps, qualifying=len(qualifying),
+                significant=int(qualifying["significant_sidak"].sum()),
+                shown=len(selected), chance=chance,
+            ),
+        )
         for line in summary:
             print(line)
     except (PriceDownloadError, OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _scan_meta(
+    args, ranking, closes, missing, min_abs_corr, min_edge, max_lag,
+    forming: bool, gaps: list[str], **counts,
+) -> dict:
+    """What a scan did, kept with the files it leaves behind."""
+    lagged_mode = args.mode == "lagged"
+    settings = {
+        "universe": args.tickers or args.universe,
+        "lookback": args.lookback,
+        "recent": args.recent,
+        "min_periods": args.min_periods,
+        "min_abs_corr": min_abs_corr,
+        "min_prior": args.min_prior,
+        "stable_only": args.stable_only,
+        "top": args.top,
+    }
+    if lagged_mode:
+        settings["max_lag"] = max_lag
+        settings["min_edge"] = min_edge
+        tested, skipped, median = (
+            ranking.correlations_tested, ranking.pairs_untested, ranking.median_strength,
+        )
+    else:
+        tested, skipped, median = ranking.pairs_tested, ranking.pairs_untested, ranking.median_corr
+    median = None if pd.isna(median) else float(median)
+
+    def window(start, end, returns):
+        return {
+            "start": None if start is None else f"{start:%Y-%m-%d}",
+            "end": None if end is None else f"{end:%Y-%m-%d}",
+            "returns": returns,
+        }
+
+    return {
+        "mode": args.mode,
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "prices": {
+            "first": f"{closes.index[0]:%Y-%m-%d}",
+            "last": f"{closes.index[-1]:%Y-%m-%d}",
+            "trading_days": len(closes),
+            "with_data": closes.shape[1],
+            "missing": list(missing),
+            "last_bar_forming": bool(forming),
+            "missing_days": list(gaps),
+        },
+        "settings": settings,
+        "windows": {
+            "ranking": window(ranking.window_start, ranking.window_end, ranking.window_returns),
+            "prior": window(ranking.prior_start, ranking.prior_end, ranking.prior_returns),
+        },
+        "tested": {
+            "count": int(tested),
+            "unit": "leader-follower-lag correlations" if lagged_mode else "pairs",
+            "skipped": int(skipped),
+            "retained_tickers": ranking.retained,
+            "excluded_tickers": ranking.excluded,
+        },
+        "sidak_alpha": float(ranking.sidak_alpha),
+        "median": median,
+        **counts,
+    }
 
 
 def _top(qualifying: pd.DataFrame, top: int, columns: list[str]) -> pd.DataFrame:

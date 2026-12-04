@@ -206,7 +206,7 @@ def select_pairs(
         kept = kept[kept["stable"] & (kept["corr_prior"].abs() >= min_prior)]
     kept = kept.head(top).copy()
     kept.insert(0, "rank", range(1, len(kept) + 1))
-    return kept.reset_index(drop=True)[REPORT_COLUMNS]
+    return kept[REPORT_COLUMNS]  # the index still points into `pairs`
 
 
 def sidak_threshold(alpha: float, tests: int) -> float:

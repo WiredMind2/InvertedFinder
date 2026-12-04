@@ -1,3 +1,4 @@
+import json
 import re
 from dataclasses import replace
 
@@ -207,6 +208,21 @@ def test_inverse_table_fits_a_normal_terminal():
 
     assert text.isascii()
     assert max(len(line) for line in text.splitlines()) <= 120
+
+
+def test_scan_files_are_replaced_whole(tmp_path):
+    out = tmp_path / "pairs.csv"
+    closes = make_closes({"A": gbm_returns(1, 5)})
+    first, second = _row(), _row(ticker_b="OTHER", corr=-0.5)
+
+    report.write_full_results(first, first, closes, out, analytics.REPORT_COLUMNS, {"mode": "inverse"})
+    report.write_full_results(second, second, closes, out, analytics.REPORT_COLUMNS, {"mode": "inverse", "n": 2})
+    report.write_csv(second, out, analytics.REPORT_COLUMNS)
+
+    assert not list(tmp_path.glob("*.tmp"))  # written through a temporary file, then swapped in
+    assert pd.read_csv(out)["ticker_b"].tolist() == ["OTHER"]
+    assert pd.read_csv(out.with_suffix(".all.csv"))["ticker_b"].tolist() == ["OTHER"]
+    assert json.loads(out.with_suffix(".meta.json").read_text(encoding="utf-8"))["n"] == 2
 
 
 # --- delayed mode -----------------------------------------------------------

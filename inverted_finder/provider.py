@@ -15,6 +15,7 @@ import sys
 import time
 import warnings
 
+import numpy as np
 import pandas as pd
 import yfinance as yf
 
@@ -100,6 +101,7 @@ def fetch_closes(
         missing = [t for t in missing if t not in closes.columns]
 
     closes = closes[[t for t in tickers if t in closes.columns]]
+    closes = _trim_empty_rows(closes)
     if missing and _rate_limited(errors):
         if closes.empty:
             raise PriceDownloadError(
@@ -158,6 +160,17 @@ def _wide_close(frame: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
     close = frame[["Close"]].copy()
     close.columns = tickers[:1]
     return close
+
+
+def _trim_empty_rows(closes: pd.DataFrame) -> pd.DataFrame:
+    """Drop rows at either end where no ticker has a close: Yahoo returns an
+    empty row for a day it has not published yet (seen on 2026-12-03 at 21:00
+    New York time, for the whole market). A gap in the middle stays; removing
+    it would join two days into one return."""
+    if closes.empty:
+        return closes
+    filled = closes.notna().any(axis=1).to_numpy()
+    return closes.iloc[int(np.argmax(filled)) : len(filled) - int(np.argmax(filled[::-1]))]
 
 
 def _rate_limited(errors: list[str]) -> bool:
