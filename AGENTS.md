@@ -78,6 +78,21 @@ statistics over a lookback window, and print the table / write a CSV.
   day. Yahoo's history carries another security's frozen prices under a
   reused ticker before a company joins (`SW`, `FERG`, `AMCR`), which is why
   a stock counts only once its whole formation window lies after it joined.
+  The engine (`backtest.py`) works in pair units: a pair fully on is long
+  one unit and short one, a book of N pairs has N units a side as its
+  capital, so a stock's weight is 1/N. A strategy hands it a `Plan` of
+  events and intervals on points (a session's open or close); the engine
+  derives from it what each session earns overnight and inside the day, the
+  hedge units, the borrow and the cost of each change in a stock's net
+  position, carried by ticker from book to book. A cost is booked on the
+  session it is paid in. A stock that stops trading inside its month is
+  held at its last price (Sandisk after 2026-11-19). The readings the
+  protocol left open are fixed in its last section.
+- Each rule of `formation.py` and `backtest.py` has a test that fails when
+  the rule is broken: `python tests/mutations/formation_mutations.py` and
+  `python tests/mutations/backtest_mutations.py` rewrite one line of the
+  module at a time and exit 1 if no test notices a break. After changing
+  either module run the one for it; a new rule needs its line in that list.
 - Yahoo: daily bars via yfinance with `auto_adjust=True`, so `Close` is
   split/dividend-adjusted. yfinance logs per-symbol failures instead of
   raising them: a symbol Yahoo does not know comes back as an all-NaN or

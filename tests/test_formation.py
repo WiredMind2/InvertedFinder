@@ -229,6 +229,31 @@ def test_inverse_and_pairs_modes_rank_by_the_signed_same_day_correlation():
     assert {"TWIN1", "TWIN2"} not in [{a, b} for a, b in zip(positive["first"], positive["second"])]  # two lines of one company
 
 
+def test_a_delayed_pair_must_not_lose_to_its_same_day_link():
+    # A and B: a lagged correlation of 0.6 under a same-day one of 0.9. C and D: 0.4 with none.
+    lag_pearson = np.full((5, 4, 4), np.nan)
+    lag_rank = np.full((5, 4, 4), np.nan)
+    same = np.full((4, 4), np.nan)
+    for leader, follower, lagged_ in ((0, 1, 0.6), (2, 3, 0.4)):
+        lag_pearson[0, leader, follower] = lag_rank[0, leader, follower] = lagged_
+        lag_pearson[0, follower, leader] = lag_rank[0, follower, leader] = 0.0  # the other direction, as computable as the scan always finds it
+        same[leader, follower] = same[follower, leader] = 0.9 if leader == 0 else 0.1
+    np.fill_diagonal(same, 1.0)
+    book = formation.Book(  # only the tickers and the matrices matter to a selection
+        formed_on=None,
+        traded=None,
+        tickers=["A", "B", "C", "D"],
+        returns=None,
+        scan=lagged._Scan(lag_pearson, lag_rank, same, same),
+        vol=None,
+        beta=None,
+        beta_universe=None,
+    )
+
+    chosen = formation.select(book, "delayed", 5)
+
+    assert list(zip(chosen["first"], chosen["second"], chosen["lag"])) == [("C", "D", 1)]
+
 def test_selection_takes_each_stock_once_in_rank_order():
     book = list(formation.books(_history(_market())))[-1]
 
