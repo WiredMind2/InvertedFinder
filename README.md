@@ -160,7 +160,8 @@ printed in the terminal:
 - it starts on the pairs the run kept; untick that to see all of them;
 - click a column header to sort (again to reverse), type part of a ticker,
   set a minimum strength or correlation, tick `stable` or `significant` and,
-  for delayed pairs, `not a sign flip` or a given lag;
+  for delayed pairs, `not a sign flip` or a given lag (the menu offers what
+  the scan's `--max-lag` allowed);
 - pages of 100; the scan, filters, sort, page and selected pair live in the
   address, so a bookmark or a reload shows the same table;
 - the lines above the table repeat what the scan did and found: both
@@ -171,15 +172,17 @@ printed in the terminal:
 Click a row to see the pair in the data the scan used. The detail panel
 shows, from the scan's `*.closes.csv`:
 
-- a scatter of daily returns, one point per day: for inverse pairs the two
-  tickers' returns on the same day, for delayed pairs the leader's return
-  `lag_days` days earlier against the follower's. The ranking window is drawn
-  on top in blue, the window before it in orange and the earlier days in
-  grey. Each axis reaches to the bulk of its own returns, so one wild day
-  does not squeeze the rest; the few days beyond are drawn hollow on the
-  edge;
-- both tickers' adjusted closes rebased to 100 at the start of the saved
-  prices, the prior window shaded and the ranking window labelled, with the
+- a scatter of the returns the scan correlated, one point per day: for
+  inverse pairs the two tickers' returns on the same day, for delayed pairs
+  the leader's return `lag_days` days earlier against the follower's. A
+  point is kept only where both returns exist, as in the scan, so the points
+  labelled ranking window are the scan's own sample for the pair: their
+  number is its `n`. They are drawn on top in blue, the window before in
+  orange and the other days in grey. Each axis reaches to the bulk of its own
+  returns, so one wild day does not squeeze the rest; the few days beyond are
+  drawn hollow on the edge;
+- both tickers' adjusted closes rebased to 100 on the first date they
+  share, the prior window shaded and the ranking window labelled, with the
   scan's equal-weight market as a dashed line that can be switched off;
 - the row's statistics in full.
 

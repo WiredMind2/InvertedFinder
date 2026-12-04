@@ -43,11 +43,24 @@ no API key.
   the same address is only a hash change and keeps the old script, so force
   a reload (`location.reload()`) and read the DOM (tick texts, point counts)
   rather than judging from a screenshot. The detail charts come from
-  `/api/chart` (`webui.chart_series`: rebased closes, the paired returns,
-  the equal-weight market); the scatter scales each axis to its own returns
-  (98th percentile plus a step) and draws the days beyond hollow. Page state
-  is written with `history.replaceState`, so Back leaves the page instead
-  of undoing single filter changes.
+  `/api/chart` (`webui.chart_series`): returns on the whole calendar as the
+  scan computes them (a missing price costs its day and the next), a point
+  kept only where both returns exist and labelled by both of its dates, so
+  the points labelled `ranking` number the pair's `n`. Page state is written
+  with `history.replaceState`, so Back leaves the page instead of undoing
+  single filter changes.
+- A claim about what the page shows is checked through the page's own
+  request (the query the script builds, or the control clicked in a
+  browser), never through a hand-written API call: the script can add
+  parameters the call leaves out (2026-12-04, "untick lists every pair" was
+  confirmed against the API while the page quietly sent a minimum strength).
+- The server reads each scan file under its own lock, from bytes read at
+  once, because on Windows a scan cannot swap its new file in while the page
+  holds the old one open (measured: a direct `read_csv` on the 38 MB table
+  refused every swap during its 0.13 s). Every method other than GET goes
+  through the handler (`do_POST` and friends) so it gets the API's 405 with
+  the protective headers; `http.server`'s own answer is a 501 HTML page
+  without them.
 - Yahoo: daily bars via yfinance with `auto_adjust=True`, so `Close` is
   split/dividend-adjusted. yfinance logs per-symbol failures instead of
   raising them: a symbol Yahoo does not know comes back as an all-NaN or

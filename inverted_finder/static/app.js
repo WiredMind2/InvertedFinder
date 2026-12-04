@@ -9,7 +9,7 @@ const MODES = {
   inverse: {
     label: "Inverse pairs",
     tickers: ["ticker_a", "ticker_b"],
-    measure: { label: "min |corr|", initial: 0, param: (value) => ["max.corr", String(-value)] },
+    measure: { label: "min |corr|", param: (value) => ["max.corr", String(-value)] },
     stable: "stable: negative in the ranking window and in the window before (a coin flip by chance; read sidak and the size of prior)",
     columns: [
       ["ticker_a", "A", "text"], ["ticker_b", "B", "text"],
@@ -27,7 +27,7 @@ const MODES = {
   lagged: {
     label: "Delayed pairs",
     tickers: ["leader", "follower"],
-    measure: { label: "min strength", initial: 0.3, param: (value) => ["min.strength", String(value)] },
+    measure: { label: "min strength", param: (value) => ["min.strength", String(value)] },
     stable: "stable: non-zero strength with the same sign in the window before (a coin flip by chance)",
     lag: true,
     columns: [
@@ -106,9 +106,14 @@ function readState() {
     lag: params.get("lag") || "",
     sort: params.get("sort") || "",
     order: params.get("order") === "desc" ? "desc" : "asc",
-    offset: Math.max(0, Number(params.get("offset")) || 0),
+    offset: pageOffset(params.get("offset")),
     row: params.get("row") || "",
   };
+}
+
+function pageOffset(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.floor(number / PAGE) * PAGE : 0;  // pages start where they should
 }
 
 function writeState() {
@@ -181,12 +186,32 @@ async function start() {
 }
 
 async function show() {
+  if (!scans.some((entry) => entry.name === state.scan)) {  // an edited address can name a scan that is not there
+    state.scan = scans[0].name;
+    resetFilters();
+  }
   current = scans.find((entry) => entry.name === state.scan);
+  forgetForeignState();
   $("#scan").value = state.scan;
   renderInfo();
   syncControls();
   writeState();
   await load();
+}
+
+function longestLag() {
+  return Number((current.meta.settings || {}).max_lag) || 5;  // what the scan's own --max-lag allowed
+}
+
+function forgetForeignState() {
+  // an edited or stale address can carry a lag, a flag or a sort column that this scan does not have
+  const spec = MODES[current.mode];
+  if (Number(state.lag) > longestLag()) state.lag = "";
+  if (!spec.lag) {
+    state.lag = "";
+    state.flags = state.flags.split(",").filter((flag) => flag !== "notflip").join(",");
+  }
+  if (state.sort && !spec.columns.some(([key]) => key === state.sort)) state.sort = "";
 }
 
 function bind() {
@@ -265,10 +290,26 @@ function syncControls() {
   $("#qualifying").checked = !state.all;
   $("#search").value = state.q;
   $("#minimum").value = state.min;
-  $("#minimum").placeholder = String(spec.measure.initial);
+  $("#minimum").placeholder = "any";
+  fillLagMenu(longestLag());
   $("#lag").value = state.lag;
   const flags = state.flags.split(",").filter(Boolean);
   for (const [flag, id] of FLAGS) $(`#${id}`).checked = flags.includes(flag);
+}
+
+function fillLagMenu(longest) {
+  const menu = $("#lag");
+  menu.replaceChildren();
+  const any = document.createElement("option");
+  any.textContent = "any";
+  menu.appendChild(any);
+  for (let days = 1; days <= longest; days += 1) {
+    const option = document.createElement("option");
+    option.value = String(days);
+    option.textContent = `${days} day${days === 1 ? "" : "s"}`;
+    menu.appendChild(option);
+  }
+  menu.value = state.lag;
 }
 
 // --- the scan's own line -----------------------------------------------------
@@ -331,9 +372,8 @@ function query() {
   const params = new URLSearchParams({ scan: state.scan, limit: String(PAGE), offset: String(state.offset) });
   if (!state.all) params.set("flag.qualifying", "1");
   if (state.q) params.set("q", state.q);
-  const minimum = state.min === "" ? MODES[current.mode].measure.initial : Number(state.min);
-  if (minimum > 0) {
-    const [key, value] = MODES[current.mode].measure.param(minimum);
+  if (Number(state.min) > 0) {  // nothing typed: no minimum, not even the run's own
+    const [key, value] = MODES[current.mode].measure.param(Number(state.min));
     params.set(key, value);
   }
   const flags = state.flags.split(",").filter(Boolean);
@@ -353,6 +393,11 @@ async function load() {
   try {
     const page = await getJson(`/api/pairs?${query()}`);
     if (ticket !== sequence) return;
+    if (page.total && page.offset >= page.total) {  // a page the scan no longer has: a new run left fewer pairs
+      state.offset = Math.floor((page.total - 1) / PAGE) * PAGE;
+      writeState();
+      return load();
+    }
     renderTable(page.rows);
     renderStatus(page);
     await restoreSelection();
@@ -448,14 +493,16 @@ async function restoreSelection() {
     renderDetail(shown._row);
     return;
   }
-  try {  // the selected pair is on another page: look it up
-    const [first, second] = state.row.split("|");
-    const params = new URLSearchParams({ scan: state.scan, q: first, limit: "1000" });
-    const page = await getJson(`/api/pairs?${params}`);
+  const wanted = state.row, ticket = sequence;
+  try {  // the selected pair is on another page: look it up exactly, not by a ticker a short name would flood
+    const [first, second] = wanted.split("|");
     const [a, b] = MODES[current.mode].tickers;
-    renderDetail(page.rows.find((row) => row[a] === first && row[b] === second) || null);
+    const params = new URLSearchParams({ scan: state.scan, [`eq.${a}`]: first, [`eq.${b}`]: second, limit: "1" });
+    const page = await getJson(`/api/pairs?${params}`);
+    if (ticket !== sequence || state.row !== wanted) return;  // a newer list or click has taken over
+    renderDetail(page.rows[0] || null);
   } catch (error) {
-    renderDetail(null);
+    if (ticket === sequence && state.row === wanted) renderDetail(null);
   }
 }
 
@@ -568,10 +615,12 @@ function drawScatter(chart) {
   const lag = chart.lag_days;
   const width = 340, height = 300;
   const margin = { left: 46, right: 10, top: 20, bottom: 36 };
-  // Each axis reaches to the bulk of its own returns (a step of 1% above
-  // their 98th percentile), so one wild day cannot squeeze the rest into a
-  // line; the few points beyond it are drawn hollow on the edge.
+  // Each axis reaches to the bulk of its own returns (10% above their 98th
+  // percentile, rounded up to a whole percent), so one wild day cannot
+  // squeeze the rest into a line; the few points beyond it are drawn hollow
+  // on the edge.
   const reachOf = (values) => {
+    if (!values.length) return 0.05;
     const magnitudes = values.map(Math.abs).sort((a, b) => a - b);
     const inner = magnitudes[Math.floor(0.98 * (magnitudes.length - 1))];
     return Math.max(0.01, Math.ceil(inner * 1.1 * 100) / 100);
@@ -641,7 +690,8 @@ function drawPrices(chart, showMarket) {
   low -= padding;
   high += padding;
   const count = chart.dates.length;
-  const x = (index) => margin.left + (index / (count - 1)) * (width - margin.left - margin.right);
+  const span = Math.max(1, count - 1);  // a single date would divide by zero
+  const x = (index) => margin.left + (index / span) * (width - margin.left - margin.right);
   const y = (value) => height - margin.bottom - ((value - low) / (high - low)) * (height - margin.top - margin.bottom);
   const [element, svg] = figure("prices", `Adjusted closes from the scan, both at 100 on ${chart.dates[0]}.`, `Adjusted closes of ${chart.first} and ${chart.second} from ${chart.dates[0]} to ${chart.dates[count - 1]}, rebased to 100`);
 

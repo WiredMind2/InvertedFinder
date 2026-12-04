@@ -27,8 +27,11 @@ def _window(start, end, returns):
 
 
 def _write_scan(folder, name: str, mode: str, tickers: dict, generated_at="2026-12-03T21:01:00-05:00"):
+    return _write_scan_of(folder, name, mode, make_closes(tickers), generated_at)
+
+
+def _write_scan_of(folder, name: str, mode: str, closes, generated_at: str, **settings):
     """What `run_scan.py` leaves for one run, built without the network."""
-    closes = make_closes(tickers)
     if mode == "lagged":
         ranking = lagged.rank_lagged_pairs(closes, lookback=60, min_periods=30)
         qualifying = lagged.select_pairs(ranking.pairs)
@@ -42,12 +45,14 @@ def _write_scan(folder, name: str, mode: str, tickers: dict, generated_at="2026-
     meta = {
         "mode": mode,
         "generated_at": generated_at,
-        "settings": {"universe": "tickers", "lookback": 60, "min_abs_corr": 0.3 if mode == "lagged" else 0.0},
+        "settings": {
+            "universe": "tickers", "lookback": 60, "min_abs_corr": 0.3 if mode == "lagged" else 0.0, **settings,
+        },
         "windows": {
             "ranking": _window(ranking.window_start, ranking.window_end, ranking.window_returns),
             "prior": _window(ranking.prior_start, ranking.prior_end, ranking.prior_returns),
         },
-        "tested": {"count": tested, "skipped": 0, "retained_tickers": len(tickers), "excluded_tickers": []},
+        "tested": {"count": tested, "skipped": 0, "retained_tickers": ranking.retained, "excluded_tickers": []},
         "sidak_alpha": ranking.sidak_alpha,
         "qualifying": len(qualifying),
         "shown": min(25, len(qualifying)),
@@ -84,8 +89,23 @@ def test_a_scan_being_rewritten_or_without_readable_settings_is_left_out(scans):
     os.utime(scans / "inverse_pairs.all.csv", (later, later))
     (scans / "broken.meta.json").write_text("{not json", encoding="utf-8")
     (scans / "wrong_mode.meta.json").write_text(json.dumps({"mode": "sideways", "files": {}}), encoding="utf-8")
+    (scans / "escape.meta.json").write_text(  # a settings file may not reach outside the folder
+        json.dumps({"mode": "inverse", "files": {"all": "../README.md"}}), encoding="utf-8"
+    )
 
     assert [scan.name for scan in webui.Browser(scans, port=8765).scans()] == ["lagged_pairs"]
+
+
+def test_a_scan_being_replaced_says_so_instead_of_vanishing(scans):
+    later = (scans / "inverse_pairs.meta.json").stat().st_mtime + 10
+    os.utime(scans / "inverse_pairs.all.csv", (later, later))
+    browser = webui.Browser(scans, port=8765)
+
+    response = browser.respond("GET", "/api/pairs", {"scan": "inverse_pairs"}, host=HOST)
+    assert response.status == 404
+    assert json.loads(response.body)["error"] == "the scan inverse_pairs is being replaced by a new run; reload in a moment"
+    response = browser.respond("GET", "/api/pairs", {"scan": "nope"}, host=HOST)
+    assert json.loads(response.body)["error"] == "unknown scan: nope"
 
 
 def test_a_folder_without_scans_lists_nothing(tmp_path):
@@ -138,6 +158,8 @@ def test_sorting_reverses_and_keeps_the_scan_order_for_equal_values(scans):
     down = _pairs(browser, scan="inverse_pairs", sort="corr_prior", order="desc")["rows"]
     up = _pairs(browser, scan="inverse_pairs", sort="corr_prior", order="asc")["rows"]
     assert [row["corr_prior"] for row in down] == sorted((row["corr_prior"] for row in up), reverse=True)
+    no_order = _pairs(browser, scan="inverse_pairs", sort="corr_prior")["rows"]  # a sort without an order goes up
+    assert [row["corr_prior"] for row in no_order] == [row["corr_prior"] for row in up]
     tied = _pairs(browser, scan="inverse_pairs", sort="n")["rows"]  # every pair has the same overlap
     assert [row["ticker_b"] for row in tied] == [row["ticker_b"] for row in _pairs(browser, scan="inverse_pairs")["rows"]]
 
@@ -177,6 +199,8 @@ def test_delayed_pairs_filter_by_strength_lag_and_flags(scans):
         ({"scan": "inverse_pairs", "limit": "2.5"}, 400, "limit must be an integer between 1 and 1000"),
         ({"scan": "inverse_pairs", "offset": "-1"}, 400, "offset must be an integer of at least 0"),
         ({"scan": "inverse_pairs", "eq.corr": "0.5"}, 400, "eq. needs a whole-number, true/false or text column"),
+        ({"scan": "inverse_pairs", "min.ticker_a": "1"}, 400, "min.ticker_a needs a number column, and ticker_a is not one"),
+        ({"scan": "inverse_pairs", "flag.corr": "1"}, 400, "flag.corr needs a true/false column, and corr is not one"),
         ({"scan": "inverse_pairs", "order": "sideways"}, 400, "order must be asc or desc"),
     ],
 )
@@ -206,7 +230,8 @@ def test_the_page_and_its_files_are_served_with_protective_headers(scans):
 
     page = browser.respond("GET", "/", {}, host=HOST)
     assert page.status == 200 and page.content_type == "text/html; charset=utf-8"
-    assert page.headers["Content-Security-Policy"] == "default-src 'self'"
+    assert page.headers["Content-Security-Policy"] == "default-src 'self'; frame-ancestors 'none'"
+    assert page.headers["Cross-Origin-Resource-Policy"] == "same-origin"  # no other page embeds what this server answers
     assert page.headers["X-Content-Type-Options"] == "nosniff"
     assert page.headers["Cache-Control"] == "no-store"
     assert b'<script src="/app.js" defer>' in page.body and b'<link rel="stylesheet" href="/style.css">' in page.body
@@ -244,6 +269,46 @@ def test_the_http_handler_parses_a_real_request_without_sockets(scans):
     assert head.split(b"\r\n")[0] == b"HTTP/1.1 200 OK"
     assert b"Content-Type: application/json" in head and b"Cache-Control: no-store" in head
     assert len(json.loads(body)["rows"]) == 2
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
+def test_the_http_handler_refuses_other_methods_with_the_api_answer(scans, method):
+    """Left to `http.server`, these would get a 501 HTML page without the protective headers."""
+    browser = webui.Browser(scans, port=8765)
+    handler = webui._Handler.__new__(webui._Handler)
+    request = f"{method} /api/scans HTTP/1.1\r\nHost: 127.0.0.1:8765\r\nContent-Length: 5\r\n\r\nhello"
+    handler.rfile = io.BytesIO(request.encode("ascii"))
+    handler.wfile = io.BytesIO()
+    handler.client_address = ("127.0.0.1", 50000)
+    handler.server = SimpleNamespace(browser=browser)
+
+    handler.handle_one_request()
+
+    head, _, body = handler.wfile.getvalue().partition(b"\r\n\r\n")
+    assert head.split(b"\r\n")[0] == b"HTTP/1.1 405 Method Not Allowed"
+    assert b"Content-Type: application/json" in head and b"frame-ancestors 'none'" in head
+    assert json.loads(body) == {"error": "only GET requests are served"}
+    assert handler.close_connection is True  # the unread body must not be taken for the next request
+
+
+def test_the_handler_class_keeps_its_threads_to_a_timed_connection():
+    assert webui._Handler.timeout is not None
+
+
+def test_a_damaged_file_is_a_plain_500_and_the_console_says_what_happened(scans, capsys):
+    # pandas reads a ragged row without a word; an unterminated quote is what it refuses
+    (scans / "inverse_pairs.all.csv").write_bytes(b'ticker_a,ticker_b\n"LEAD,NEG\n')
+    later = (scans / "inverse_pairs.all.csv").stat().st_mtime + 10  # the settings file lands last, as in a run
+    os.utime(scans / "inverse_pairs.meta.json", (later, later))
+
+    response = webui.Browser(scans, port=8765).respond("GET", "/api/pairs", {"scan": "inverse_pairs"}, host=HOST)
+
+    assert response.status == 500
+    assert json.loads(response.body) == {"error": "the server could not answer (RuntimeError); its console says why"}
+    error = capsys.readouterr().err
+    assert "error while answering GET /api/pairs:" in error
+    # the file and the parser's reason are on the console of the person at the keyboard, not on the wire
+    assert "could not read inverse_pairs.all.csv: ParserError" in error and "EOF inside string" in error
 
 
 # --- starting the server -----------------------------------------------------
@@ -338,8 +403,11 @@ def test_chart_series_rebases_the_prices_and_pairs_the_returns(scans):
     ys = [y for _, y, _ in chart["returns"]]
     assert np.corrcoef(xs, ys)[0, 1] > 0.85  # the planted relationship is what the points show
     windows = [window for _, _, window in chart["returns"]]
-    assert windows.count("ranking") == 60 and windows.count("prior") == 60  # the scan's two windows
+    # both dates of a point have to be inside the window, as in the scan: 60 - 3 points, the pair's own n
+    assert windows.count("ranking") == 57 and windows.count("prior") == 57
     assert windows[0] == "before" and windows[-1] == "ranking"
+    pair = pd.read_csv(scans / "lagged_pairs.all.csv").query("leader == 'LEAD' and follower == 'FOLL'").iloc[0]
+    assert pair["lag_days"] == 3 and pair["n"] == 57
     # the scan's windows, as its settings file records them (151 dates: 60, 60, 31)
     assert chart["windows"] == {
         "ranking_start": f"{closes.index[91]:%Y-%m-%d}", "prior_start": f"{closes.index[31]:%Y-%m-%d}",
@@ -375,6 +443,79 @@ def test_chart_requests_for_missing_things_are_refused(scans):
 
         assert response.status == status, query
         assert message in body["error"], query
+
+
+def test_the_chart_shows_the_scan_points_beside_a_missing_price(tmp_path):
+    """The scan works on the whole calendar, where a missing close costs that
+    day's return and the next one. The chart must not bridge the gap with a
+    two-day return, and its ranking count is the pair's own `n`."""
+    closes = make_closes(_market())
+    gap = len(closes) - 20  # inside the ranking window
+    closes.loc[closes.index[gap], "FOLL"] = np.nan
+    bridged = closes["FOLL"].iloc[gap + 1] / closes["FOLL"].iloc[gap - 1] - 1  # what a chart that drops the gap would plot
+    _write_scan_of(tmp_path, "lagged_pairs", "lagged", closes, "2026-12-03T22:00:00-05:00")
+    _write_scan_of(tmp_path, "inverse_pairs", "inverse", closes, "2026-12-03T21:00:00-05:00")
+    browser, returns = webui.Browser(tmp_path, port=8765), closes.pct_change()
+
+    def plotted(first, second, lag):
+        leader, follower = returns[first].shift(lag).to_numpy(), returns[second].to_numpy()
+        shared = [position for position in range(len(returns)) if np.isfinite(leader[position]) and np.isfinite(follower[position])]
+        return leader, follower, shared
+
+    pair = pd.read_csv(tmp_path / "lagged_pairs.all.csv").query("leader == 'LEAD' and follower == 'FOLL'").iloc[0]
+    _, chart = _chart(browser, scan="lagged_pairs", first="LEAD", second="FOLL", lag=str(pair["lag_days"]))
+    leader, follower, shared = plotted("LEAD", "FOLL", int(pair["lag_days"]))
+    assert len(chart["returns"]) == len(shared)
+    for (x, y, _), position in zip(chart["returns"], shared):
+        assert (x, y) == (pytest.approx(leader[position]), pytest.approx(follower[position]))
+    assert all(abs(y - bridged) > 1e-9 for _, y, _ in chart["returns"])
+    windows = [window for _, _, window in chart["returns"]]
+    assert windows.count("ranking") == pair["n"] == 60 - pair["lag_days"] - 2  # the lag's rows, then the gap's two days
+
+    pair = pd.read_csv(tmp_path / "inverse_pairs.all.csv").query("ticker_a == 'FOLL' and ticker_b == 'T0'").iloc[0]
+    _, chart = _chart(browser, scan="inverse_pairs", first="FOLL", second="T0", lag="0")
+    leader, follower, shared = plotted("FOLL", "T0", 0)
+    assert len(chart["returns"]) == len(shared)
+    for (x, y, _), position in zip(chart["returns"], shared):
+        assert (x, y) == (pytest.approx(leader[position]), pytest.approx(follower[position]))
+    assert [window for _, _, window in chart["returns"]].count("ranking") == pair["n"] == 58
+
+
+def test_a_chart_needs_two_dates_that_both_tickers_have(tmp_path):
+    closes = make_closes(_market())
+    closes["LONE"] = np.nan
+    closes.loc[closes.index[0], "LONE"] = 100.0  # one close, on one day
+    closes["NEVER"] = np.nan  # a ticker the scan lists, never priced
+    _write_scan_of(tmp_path, "inverse_pairs", "inverse", closes, "2026-12-03T21:00:00-05:00")
+    browser = webui.Browser(tmp_path, port=8765)
+
+    for second in ("LONE", "NEVER"):
+        response, body = _chart(browser, scan="inverse_pairs", first="LEAD", second=second)
+        assert response.status == 404, second
+        assert body["error"] == f"LEAD and {second} share fewer than two dates"
+
+
+def test_the_longest_chart_lag_is_what_the_scan_could_rank(tmp_path):
+    # --max-lag may be as long as lookback - min_periods, 30 here, and not only the 5 this scan ranked
+    closes = make_closes(_market())
+    _write_scan_of(tmp_path, "lagged_pairs", "lagged", closes, "2026-12-03T22:00:00-05:00", max_lag=5, min_periods=30)
+    browser = webui.Browser(tmp_path, port=8765)
+
+    response, chart = _chart(browser, scan="lagged_pairs", first="LEAD", second="FOLL", lag="30")
+    assert response.status == 200 and chart["lag_days"] == 30
+    assert len(chart["returns"]) == len(closes) - 1 - 30  # every date once the leader's return exists
+    response, body = _chart(browser, scan="lagged_pairs", first="LEAD", second="FOLL", lag="31")
+    assert response.status == 400 and body["error"] == "lag must be a whole number between 0 and 30"
+
+
+def test_a_pair_can_be_looked_up_exactly(scans):
+    """What the page does for a selected pair that is not on the page shown:
+    an exact match, not a search by ticker that a short ticker would flood."""
+    query = {"eq.leader": "LEAD", "eq.follower": "FOLL", "limit": "1"}
+
+    page = _pairs(webui.Browser(scans, port=8765), scan="lagged_pairs", **query)
+
+    assert page["total"] == 1 and [(row["leader"], row["follower"]) for row in page["rows"]] == [("LEAD", "FOLL")]
 
 
 def test_a_scan_without_saved_prices_says_so_and_still_lists_its_pairs(scans):

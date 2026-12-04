@@ -11,10 +11,12 @@ to the browser.
 """
 
 import errno
+import io
 import json
 import math
 import sys
 import threading
+import traceback
 import webbrowser
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +31,7 @@ from . import config, lagged
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAX_PAGE = 1000
-MAX_CHART_LAG = 60  # a delay no scan would rank, but a look back at a chart may
+MAX_CHART_LAG = 60  # used only when a scan's settings do not say how long a delay it could rank
 STATIC = Path(__file__).with_name("static")
 STATIC_TYPES = {
     "index.html": "text/html; charset=utf-8",
@@ -40,7 +42,8 @@ STATIC_TYPES = {
 SAFE_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'self'",
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+    "Cross-Origin-Resource-Policy": "same-origin",
 }
 TICKER_COLUMNS = ("ticker_a", "ticker_b", "leader", "follower")
 
@@ -92,12 +95,12 @@ def find_scans(data_dir) -> list[Scan]:
                     closes_path = None  # a scan from before prices were saved
             else:
                 closes_path = None
+            if not all_path.is_file():
+                continue
+            if meta_path.stat().st_mtime < max(path.stat().st_mtime for path in written):
+                continue
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
-        if not all_path.is_file():
-            continue
-        if meta_path.stat().st_mtime < max(path.stat().st_mtime for path in written):
-            continue
+            continue  # unreadable, or a file that vanished while it was being looked at
         scans.append(Scan(meta_path.name[: -len(".meta.json")], meta_path, meta, all_path, closes_path))
     return sorted(scans, key=lambda scan: str(scan.meta.get("generated_at", "")), reverse=True)
 
@@ -105,12 +108,13 @@ def find_scans(data_dir) -> list[Scan]:
 def query_pairs(frame: pd.DataFrame, query: dict[str, str]) -> tuple[int, int, int, list[dict]]:
     """The rows a table request selects, out of every tested pair of a scan.
 
-    `q` keeps the pairs with a ticker that contains the text; `min.COL`,
-    `max.COL`, `eq.COL` (whole-number, true/false and text columns only) and
-    `flag.COL` (true only) filter a column; `sort` and `order` sort it, with
-    equal values keeping the scan's order; `offset` and `limit` take one
-    page. A row whose cell is missing never passes a `min.` or `max.`
-    filter."""
+    `q` keeps the pairs with a ticker that contains the text; `min.COL` and
+    `max.COL` filter a number column, `eq.COL` a whole-number, true/false or
+    text column and `flag.COL` a true/false column (true for `1`, false for
+    `0`); `sort` and `order` sort it, ascending unless `order` says
+    otherwise, with equal values keeping the scan's order; `offset` and
+    `limit` take one page. A row whose cell is missing never passes a `min.`
+    or `max.` filter."""
     kept = frame
     text = (query.get("q") or "").strip().upper()
     tickers = [column for column in TICKER_COLUMNS if column in frame.columns]
@@ -125,6 +129,8 @@ def query_pairs(frame: pd.DataFrame, query: dict[str, str]) -> tuple[int, int, i
             raise Refused(400, f"unknown column: {key}")
         series = kept[column]
         if kind == "flag":
+            if not _true_or_false(series):
+                raise Refused(400, f"{key} needs a true/false column, and {column} is not one")
             kept = kept[series == _boolean(value, key)]
         elif kind == "eq":
             if series.dtype == bool:
@@ -137,6 +143,8 @@ def query_pairs(frame: pd.DataFrame, query: dict[str, str]) -> tuple[int, int, i
                 raise Refused(400, f"eq. needs a whole-number, true/false or text column: {key}")
             kept = kept[series == wanted]
         else:
+            if series.dtype.kind not in "fiu":
+                raise Refused(400, f"{key} needs a number column, and {column} is not one")
             bound = _number(value, key)
             kept = kept[series >= bound] if kind == "min" else kept[series <= bound]
     total = len(kept)
@@ -148,15 +156,22 @@ def query_pairs(frame: pd.DataFrame, query: dict[str, str]) -> tuple[int, int, i
     if not 1 <= limit <= MAX_PAGE:
         raise Refused(400, below)
     sort = query.get("sort", "")
-    if query.get("order", "asc") not in ("asc", "desc"):
+    order = query.get("order", "asc")
+    if order not in ("asc", "desc"):
         raise Refused(400, "order must be asc or desc")
     if sort:
         if sort not in frame.columns:
             raise Refused(400, f"unknown column: sort={sort}")
-        kept = kept.sort_values(
-            sort, ascending=query.get("order") == "asc", kind="mergesort", na_position="last"
-        )
+        kept = kept.sort_values(sort, ascending=order == "asc", kind="mergesort", na_position="last")
     return total, offset, limit, _records(kept.iloc[offset : offset + limit])
+
+
+def _true_or_false(series: pd.Series) -> bool:
+    """A true/false column: read as booleans, or text cells that are all
+    true or false once the missing ones are left out."""
+    if series.dtype == bool:
+        return True
+    return series.dtype.kind in "OU" and series.dropna().map(lambda value: isinstance(value, (bool, np.bool_))).all()
 
 
 def _number(value: str, key: str) -> float:
@@ -184,6 +199,16 @@ def _boolean(value: str, key: str) -> bool:
     raise Refused(400, f"{key} must be true or false, got {value!r}")
 
 
+def _largest_lag(settings) -> int:
+    """The longest delay a scan could rank: `--max-lag` may be as long as
+    the ranking window leaves room for. `MAX_CHART_LAG` when the settings
+    do not say."""
+    try:
+        return max(int(settings["max_lag"]), int(settings["lookback"]) - int(settings["min_periods"]))
+    except (KeyError, TypeError, ValueError):
+        return MAX_CHART_LAG
+
+
 def _records(page: pd.DataFrame) -> list[dict]:
     """Rows as plain JSON values: a missing cell becomes null."""
     rows = page.astype(object).where(page.notna(), None).to_dict(orient="records")
@@ -200,17 +225,25 @@ def chart_series(
     closes: pd.DataFrame, first: str, second: str, lag: int, ranking_start, prior_start=None
 ) -> dict:
     """What the detail view draws for one pair, out of the closes the scan
-    used. Both series are taken on the dates they share and rebased to 100,
-    with the scan's equal-weight market on the same dates; `returns` holds
-    one point per date, the return of `first` from `lag` days earlier against
-    the return of `second` on that date, labelled by the window the date
-    falls in: `ranking`, `prior` or `before`."""
+    used. The prices are taken on the dates both tickers share and rebased to
+    100, with the scan's equal-weight market on the same dates. `returns`
+    holds the points the scan's correlation was computed from, on the whole
+    calendar as the scan does it: `x` is the return of `first` from `lag`
+    rows earlier, `y` the return of `second` on that later date, and a point
+    is kept only when both exist. Each is labelled by where both of its dates
+    fall: `ranking` when the earlier one is in the ranking window, `prior`
+    when both are in the window before, otherwise `before`."""
     for ticker in (first, second):
         if ticker not in closes.columns:
             raise Refused(404, f"unknown ticker: {ticker}")
     both = closes[[first, second]].dropna()
-    returns = both.pct_change()
+    if len(both) < 2:
+        raise Refused(404, f"{first} and {second} share fewer than two dates")
+    returns = closes[[first, second]].pct_change()
+    leader, follower = returns[first].shift(lag).to_numpy(), returns[second].to_numpy()
+    shared = [position for position in range(lag, len(returns)) if np.isfinite(leader[position]) and np.isfinite(follower[position])]
     market = _market_index(closes).reindex(both.index)
+    days = closes.index
     return {
         "first": first,
         "second": second,
@@ -223,11 +256,11 @@ def chart_series(
         },
         "returns": [
             [
-                float(returns[first].iloc[position - lag]),
-                float(returns[second].iloc[position]),
-                _window_of(both.index[position], ranking_start, prior_start),
+                float(leader[position]),
+                float(follower[position]),
+                _window_of(days[position - lag], days[position], ranking_start, prior_start),
             ]
-            for position in range(lag + 1, len(both))
+            for position in shared
         ],
         "windows": {
             "ranking_start": f"{ranking_start:%Y-%m-%d}",
@@ -248,10 +281,14 @@ def _rebased(series: pd.Series) -> list[float]:
     return (100.0 * values / values[0]).tolist()
 
 
-def _window_of(day, ranking_start, prior_start) -> str:
-    if day >= ranking_start:
+def _window_of(leader_day, follower_day, ranking_start, prior_start) -> str:
+    """The window a point belongs to. The scan ranks a window's returns
+    against the same window's shifted by the lag, so both dates of a point
+    have to be inside it: that leaves `lookback - lag` points, the pair's
+    `n`, not `lookback`."""
+    if leader_day >= ranking_start:
         return "ranking"
-    if prior_start is not None and day >= prior_start:
+    if prior_start is not None and leader_day >= prior_start and follower_day < ranking_start:
         return "prior"
     return "before"
 
@@ -263,6 +300,7 @@ class Browser:
         self.data_dir = Path(data_dir)
         self.port = port
         self._lock = threading.Lock()
+        self._reading: dict[str, threading.Lock] = {}
         self._frames: dict[tuple, pd.DataFrame] = {}
         self._closes_cache: dict[tuple, pd.DataFrame] = {}
 
@@ -279,7 +317,9 @@ class Browser:
         except Refused as refusal:
             return self._json({"error": refusal.error}, refusal.status)
         except Exception as error:  # a damaged file must not take the server down
-            return self._json({"error": f"{type(error).__name__}: {error}"}, 500)
+            print(f"error while answering {method} {path}:", file=sys.stderr)
+            traceback.print_exc()
+            return self._json({"error": f"the server could not answer ({type(error).__name__}); its console says why"}, 500)
 
     def _route(self, path: str, query: dict[str, str]) -> Response:
         if path == "/" or path[1:] in STATIC_TYPES:
@@ -309,6 +349,8 @@ class Browser:
             raise Refused(400, "scan is required")
         scan = next((scan for scan in self.scans() if scan.name == name), None)
         if scan is None:
+            if Path(name).name == name and (self.data_dir / f"{name}.meta.json").is_file():
+                raise Refused(404, f"the scan {name} is being replaced by a new run; reload in a moment")
             raise Refused(404, f"unknown scan: {name}")
         return scan
 
@@ -324,9 +366,10 @@ class Browser:
         first, second = query.get("first", ""), query.get("second", "")
         if not first or not second:
             raise Refused(400, "the two tickers of a pair are required")
-        rule = f"lag must be a whole number between 0 and {MAX_CHART_LAG}"
+        largest = _largest_lag(scan.meta.get("settings"))
+        rule = f"lag must be a whole number between 0 and {largest}"
         lag = _whole(query.get("lag", "0"), "lag", rule)
-        if not 0 <= lag <= MAX_CHART_LAG:
+        if not 0 <= lag <= largest:
             raise Refused(400, rule)
         windows = scan.meta.get("windows") or {}
         try:
@@ -341,33 +384,47 @@ class Browser:
         return self._json(chart)
 
     def _closes(self, scan: Scan) -> pd.DataFrame:
-        """The closes a scan used, read once per version of its file."""
-        stat = scan.closes_path.stat()
-        key = (str(scan.closes_path), stat.st_mtime_ns, stat.st_size)
-        with self._lock:
-            for stale in [old for old in self._closes_cache if old[0] == key[0] and old != key]:
-                del self._closes_cache[stale]
-            if key not in self._closes_cache:
-                self._closes_cache[key] = pd.read_csv(scan.closes_path, index_col=0, parse_dates=True)
-            return self._closes_cache[key]
+        """The closes a scan used."""
+        return self._read(self._closes_cache, scan.closes_path, lambda data: pd.read_csv(data, index_col=0, parse_dates=True))
 
     def _frame(self, scan: Scan) -> pd.DataFrame:
-        """Every tested pair of `scan`, read once per version of its file."""
-        stat = scan.all_path.stat()
-        key = (str(scan.all_path), stat.st_mtime_ns, stat.st_size)
+        """Every tested pair of `scan`, with the terminal's signed strengths."""
+
+        def parse(data):
+            frame = pd.read_csv(data)
+            if {"corr_same_day", "corr_same_day_rank", "corr_reverse", "corr_lag_prior_rank"} <= set(frame.columns):
+                frame = frame.assign(
+                    same_day=_signed_strength(frame, "corr_same_day", "corr_same_day_rank"),
+                    reverse=_signed_strength(frame, "corr_reverse", "corr_reverse_rank"),
+                    prior=_signed_strength(frame, "corr_lag_prior", "corr_lag_prior_rank"),
+                )
+            return frame
+
+        return self._read(self._frames, scan.all_path, parse)
+
+    def _read(self, cache: dict, path: Path, parse) -> pd.DataFrame:
+        """A file parsed once per version of it (name, modification time and
+        size). Its bytes are read at once, so the file is held open only for
+        a moment: on Windows a scan cannot swap its new version in while the
+        page is reading the old one. Each file is read under its own lock,
+        so a table being loaded does not hold up a chart."""
         with self._lock:
-            for stale in [old for old in self._frames if old[0] == key[0] and old != key]:
-                del self._frames[stale]
-            if key not in self._frames:
-                frame = pd.read_csv(scan.all_path)
-                if {"corr_same_day", "corr_same_day_rank", "corr_reverse", "corr_lag_prior_rank"} <= set(frame.columns):
-                    frame = frame.assign(
-                        same_day=_signed_strength(frame, "corr_same_day", "corr_same_day_rank"),
-                        reverse=_signed_strength(frame, "corr_reverse", "corr_reverse_rank"),
-                        prior=_signed_strength(frame, "corr_lag_prior", "corr_lag_prior_rank"),
-                    )
-                self._frames[key] = frame
-            return self._frames[key]
+            guard = self._reading.setdefault(str(path), threading.Lock())
+        with guard:
+            stat = path.stat()
+            key = (str(path), stat.st_mtime_ns, stat.st_size)
+            with self._lock:
+                if key in cache:
+                    return cache[key]
+            try:
+                parsed = parse(io.BytesIO(path.read_bytes()))
+            except Exception as error:  # say which file, since the parser only sees memory
+                raise RuntimeError(f"could not read {path.name}: {type(error).__name__}") from error
+            with self._lock:
+                for stale in [old for old in cache if old[0] == key[0] and old != key]:
+                    del cache[stale]
+                cache[key] = parsed
+                return parsed
 
     def _json(self, payload, status: int = 200) -> Response:
         body = json.dumps(payload, allow_nan=False).encode("utf-8")
@@ -384,21 +441,38 @@ class _Server(ThreadingHTTPServer):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    """GET requests in, `Browser` responses out. Nothing else: no request
-    log, and no path of the data folder is ever mapped to a file."""
+    """GET requests in, `Browser` responses out; every other method gets the
+    API's refusal. Nothing else: no request log, and no path of the data
+    folder is ever mapped to a file."""
 
     protocol_version = "HTTP/1.1"  # one connection carries the page, its files and the API calls
+    timeout = 30  # an idle connection does not hold a thread for good
 
     def do_GET(self):
         parsed = urlsplit(self.path)
         query = {key: values[0] for key, values in parse_qs(parsed.query, keep_blank_values=True).items()}
-        response = self.server.browser.respond("GET", parsed.path, query, self.headers.get("Host"))
-        self.send_response(response.status)
-        for name, value in {**response.headers, "Content-Type": response.content_type}.items():
-            self.send_header(name, value)
-        self.send_header("Content-Length", str(len(response.body)))
-        self.end_headers()
-        self.wfile.write(response.body)
+        self._send(self.server.browser.respond("GET", parsed.path, query, self.headers.get("Host")))
+
+    def _refuse(self):
+        """Left alone, `http.server` answers these with a 501 of its own, an
+        HTML page without the protective headers."""
+        response = self.server.browser.respond(self.command, urlsplit(self.path).path, {}, self.headers.get("Host"))
+        self.close_connection = True  # whatever body the request carries is left unread
+        self._send(response, body=self.command != "HEAD")
+
+    do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_TRACE = _refuse
+
+    def _send(self, response: Response, body: bool = True):
+        try:
+            self.send_response(response.status)
+            for name, value in {**response.headers, "Content-Type": response.content_type}.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(response.body)))
+            self.end_headers()
+            if body:
+                self.wfile.write(response.body)
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True  # the browser went away mid-answer: nothing is left to do
 
     def log_message(self, format, *args):
         pass  # one person's browsing is not worth a log line
