@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .code-review-graph/
 .zcode/
+.playwright-mcp/
 data/
 .DS_Store
 Thumbs.db

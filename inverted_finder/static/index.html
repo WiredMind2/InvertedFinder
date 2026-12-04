@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InvertedFinder</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>InvertedFinder</h1>
+    <label class="picker">scan
+      <select id="scan" aria-label="Scan to browse"></select>
+    </label>
+  </header>
+
+  <section id="info" class="info" aria-live="polite"></section>
+
+  <section class="toolbar" aria-label="Filters">
+    <label class="check"><input type="checkbox" id="qualifying"> pairs the run kept</label>
+    <label>ticker <input type="search" id="search" placeholder="part of a ticker" autocomplete="off" spellcheck="false"></label>
+    <label id="minimum-label">min <input type="number" id="minimum" step="0.05" min="0" max="1" inputmode="decimal"></label>
+    <label class="check"><input type="checkbox" id="flag-stable"> stable</label>
+    <label class="check"><input type="checkbox" id="flag-significant"> significant</label>
+    <label class="check" id="not-flip-label"><input type="checkbox" id="flag-notflip"> not a sign flip</label>
+    <label id="lag-label">lag
+      <select id="lag">
+        <option value="">any</option>
+        <option value="1">1 day</option>
+        <option value="2">2 days</option>
+        <option value="3">3 days</option>
+        <option value="4">4 days</option>
+        <option value="5">5 days</option>
+      </select>
+    </label>
+    <button type="button" id="reset">Reset</button>
+  </section>
+
+  <p id="status" class="status" aria-live="polite">Loading&hellip;</p>
+
+  <main class="layout">
+    <div class="table-wrap">
+      <table id="pairs">
+        <thead></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <aside id="detail" class="detail" aria-label="Details">
+      <p class="placeholder">Click a row to see its details.</p>
+    </aside>
+  </main>
+
+  <nav class="pager" aria-label="Pages">
+    <button type="button" id="previous">Previous</button>
+    <button type="button" id="next">Next</button>
+  </nav>
+</body>
+</html>

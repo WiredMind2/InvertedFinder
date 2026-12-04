@@ -17,8 +17,8 @@ result, writes a CSV and leaves the files a local web page can browse.
 | [US-006](items/US-006.md) | Rank delayed pairs (one ticker follows another) | 5 | Done |
 | [US-007](items/US-007.md) | Run a delayed-pair scan from the command line | 3 | Done |
 | [US-008](items/US-008.md) | Keep every tested pair, the prices and the settings of a scan | 2 | Done |
-| [US-009](items/US-009.md) | Browse a scan's results in a local web page | 5 | Ready |
-| [US-010](items/US-010.md) | See a pair's prices from the page | 3 | Ready |
+| [US-009](items/US-009.md) | Browse a scan's results in a local web page | 5 | Done |
+| [US-010](items/US-010.md) | See a pair's prices from the page | 3 | Done |
 
 ## Epics / icebox
 

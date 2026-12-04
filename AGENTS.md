@@ -5,8 +5,9 @@ Ranks pairs of stocks whose daily returns are linked, in two modes. `inverse`
 pairs"): a leader whose returns are tracked by a follower one to five days
 later. Both load a universe (S&P 500 by default, or any ticker list), download
 recent daily adjusted closes from Yahoo Finance, rank with reliability
-statistics over a lookback window, and print the table / write a CSV. Python
-CLI, no API key.
+statistics over a lookback window, and print the table / write a CSV.
+`python run_ui.py` browses the saved scans in a local web page. Python CLI,
+no API key.
 
 ## Work register
 
@@ -29,6 +30,24 @@ CLI, no API key.
 - Pure logic (analytics, lagged, report, universe parsing) is network-free and
   unit-tested; network code (`provider.fetch_closes`, the Wikipedia fetch in
   `universe.py`) is a thin wrapper. Tests never touch the network.
+- The web page (`run_ui.py`, `inverted_finder/webui.py` and `static/`) uses
+  only the standard library's `http.server` and plain HTML/CSS/JS: no
+  framework, nothing from a CDN. It listens on 127.0.0.1, answers GET
+  requests sent to its own address only, and reads nothing but the scan
+  files. Its logic is tested through `Browser.respond` without sockets;
+  the HTTP handler is driven with `BytesIO` streams because
+  `socket.socketpair` calls `connect` on Windows. Browser checks write
+  screenshots under `.playwright-mcp/` (gitignored).
+- The page script (`static/app.js`) has no test runner: after a change run
+  `node --check` on it and look at the page in a browser. A navigation to
+  the same address is only a hash change and keeps the old script, so force
+  a reload (`location.reload()`) and read the DOM (tick texts, point counts)
+  rather than judging from a screenshot. The detail charts come from
+  `/api/chart` (`webui.chart_series`: rebased closes, the paired returns,
+  the equal-weight market); the scatter scales each axis to its own returns
+  (98th percentile plus a step) and draws the days beyond hollow. Page state
+  is written with `history.replaceState`, so Back leaves the page instead
+  of undoing single filter changes.
 - Yahoo: daily bars via yfinance with `auto_adjust=True`, so `Close` is
   split/dividend-adjusted. yfinance logs per-symbol failures instead of
   raising them: a symbol Yahoo does not know comes back as an all-NaN or

@@ -18,7 +18,7 @@ from .provider import PriceDownloadError
 CALENDAR_DAYS_PER_RETURN = 1.6  # trading days to calendar days, holidays included
 DEFAULT_OUT = config.DATA_DIR / "inverse_pairs.csv"
 DEFAULT_OUT_LAGGED = config.DATA_DIR / "lagged_pairs.csv"
-MODES = ("inverse", "lagged")
+MODES = config.MODES
 LAGGED_ONLY_OPTIONS = ("max_lag", "min_edge")
 MARKET_TZ = "America/New_York"
 MARKET_CLOSE_HOUR = 16

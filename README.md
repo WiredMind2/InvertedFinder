@@ -144,7 +144,55 @@ one more set), replaced whole at each run:
 | `<name>.meta.json` | the mode, settings, both windows, what was tested, the run time, and whether the last bar was still forming |
 
 Only the latest scan per name is kept; use a different `--out` name to keep
-a scan.
+a scan. The web page below reads these files.
+
+## Web page
+
+```
+.venv\Scripts\python run_ui.py
+```
+
+Opens `http://127.0.0.1:8765/` in your browser and serves it until Ctrl+C.
+It lists every scan saved in `data/` (both modes, and any other `--out`
+name) and shows every tested pair of the selected one, not only the rows
+printed in the terminal:
+
+- it starts on the pairs the run kept; untick that to see all of them;
+- click a column header to sort (again to reverse), type part of a ticker,
+  set a minimum strength or correlation, tick `stable` or `significant` and,
+  for delayed pairs, `not a sign flip` or a given lag;
+- pages of 100; the scan, filters, sort, page and selected pair live in the
+  address, so a bookmark or a reload shows the same table;
+- the lines above the table repeat what the scan did and found: both
+  windows, pairs tested, tickers excluded, kept and significant counts with
+  the Sidak threshold, the chance count for delayed pairs, and any warning
+  the scan raised.
+
+Click a row to see the pair in the data the scan used. The detail panel
+shows, from the scan's `*.closes.csv`:
+
+- a scatter of daily returns, one point per day: for inverse pairs the two
+  tickers' returns on the same day, for delayed pairs the leader's return
+  `lag_days` days earlier against the follower's. The ranking window is drawn
+  on top in blue, the window before it in orange and the earlier days in
+  grey. Each axis reaches to the bulk of its own returns, so one wild day
+  does not squeeze the rest; the few days beyond are drawn hollow on the
+  edge;
+- both tickers' adjusted closes rebased to 100 at the start of the saved
+  prices, the prior window shaded and the ranking window labelled, with the
+  scan's equal-weight market as a dashed line that can be switched off;
+- the row's statistics in full.
+
+The page follows the system's light or dark setting. In a narrow window the
+detail panel moves below the table and a click on a row brings it into view.
+A scan saved without its prices shows its statistics and a note instead of
+the charts.
+
+Options: `--port` (default 8765), `--data DIR` (another folder of scans),
+`--no-browser`. The page listens on `127.0.0.1` only, answers requests sent
+to its own address only, and reads nothing but the scan files. It needs no
+dependency beyond the ones already installed and loads nothing from the
+network.
 
 ### Example: inverse mode
 
@@ -274,17 +322,24 @@ All tests run offline: a fixture blocks Python sockets and replaces
 `yfinance.download` and `requests.get` with raising stubs, and every test
 feeds the network seams its own seeded fake data.
 
+The web page's server and JSON API are tested like the rest. Its script
+(`inverted_finder/static/app.js`) has no automated tests: it is syntax-checked
+with `node --check` and has to be looked at in a browser after a change.
+
 ## Project layout
 
 ```
 run_scan.py               command line entry point
+run_ui.py                 local web page over the saved scans
 inverted_finder/
   cli.py                  options and orchestration
   universe.py             S&P 500 loader, ticker lists and files
   provider.py             daily closes from Yahoo (the only price network call)
   analytics.py            inverse pairs: returns, correlations, pair statistics (pure)
   lagged.py               delayed pairs: leader, follower and lag (pure)
-  report.py               terminal tables, summaries, CSV (pure)
+  report.py               terminal tables, summaries, CSV, the files a scan leaves (pure)
+  webui.py                the web page's server and JSON API over those files
+  static/                 the page itself: HTML, a style sheet and a script, no framework
   config.py               paths and endpoints
 universe/sp500.txt        dated offline snapshot of the constituents
 tests/                    pytest, network-free
