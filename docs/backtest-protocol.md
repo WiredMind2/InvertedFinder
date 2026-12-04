@@ -166,3 +166,40 @@ Survivors only, so long-side returns are flattered and spreads that never
 closed are missing; daily bars; no borrow availability, taxes or market
 impact beyond the fixed cost; the verdict covers this universe, these rules
 and this period. Nothing here is automated for live trading.
+
+## Clarified on 2026-12-04, before the first strategy return
+
+The engine was written after the text above was committed. Where that text
+left room for more than one reading, the reading the engine implements is
+fixed here, while no strategy's profit or loss had been computed. The only
+figures measured by then were SPY's and cash's own (above) and the
+equal-weight universe's: 17.2% a year with a volatility of 17.6%.
+
+- **Size.** A pair that is fully on is long one unit of one stock and short
+  one unit of the other. A book of N pairs has N units on each side, which
+  is its capital: a stock's weight is at most 1/N of it and every return is
+  on that capital. A book with fewer than N pairs holds fewer units; it is
+  not scaled up.
+- **The open execution, strategies 1 and 2.** They earn open to close, so
+  they hold nothing overnight: a position is entered at an open and exited
+  at that close. Entry and exit are both a change in net position, and both
+  are charged. A short held only inside a session borrows nothing.
+- **Borrow** accrues per calendar night on short notional held overnight,
+  the hedge's short included.
+- **When a cost is booked.** On the session it is paid in, except a book's
+  entry at its formation close, which its first session carries. A position
+  still held when the data ends is charged its exit.
+- **A stock that stops trading** inside its month is held at its last price
+  and earns nothing afterwards. This happens once in this history: Sandisk
+  has no prices after 2026-11-19, in the book formed on 2026-10-30. Leaving
+  it out of that book would have meant knowing in advance that it stops.
+- **Unhedged, for information.** The book is also reported without a hedge.
+  No verdict uses it: the verdict keeps the lower Sharpe of the two hedges.
+- **The figures.** A year is 252 sessions, and returns a year are compound.
+  The Sharpe's 95% interval is the Sharpe plus or minus 1.96 times the
+  standard error of a Sharpe on independent daily returns,
+  sqrt((1 + S²/2) / years). The Newey-West lag is Newey and West's automatic
+  one, the whole part of 4(n/100)^(2/9). The worst drawdown is measured on
+  wealth including cash. SPY's return above cash on a session is its return
+  less that session's cash return; a book's is its profit and loss on its
+  capital.
