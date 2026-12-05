@@ -239,3 +239,40 @@ readings the code implements; none of them was chosen by a result.
   closed at that book's first point without its night.
 - **The end of the data.** A position still held is charged its exit and
   earns nothing after the last close.
+
+## The readings of the baselines, fixed on 2026-12-05 before any band was computed
+
+The three headline books had been measured (US-014 to US-016) and no random
+book had. The "Baselines" section above left room for more than one reading.
+These are the readings the code implements; none of them was chosen by a
+result.
+
+- **Which pairs a random book draws from.** A mode's own ranked pairs, the
+  table its strongest N are taken from, with the same exclusions (for the
+  pairs rule, pairs above 0.9). They are taken in a random order until N are
+  gathered, each stock in at most one of them: the selection's rule with
+  chance in place of rank. Each pair keeps what the formation found for it:
+  its lag and direction, the sign of its correlation, and the direction its
+  own window suggests.
+- **One book a month.** A random book is one draw of the 203 monthly books,
+  its months drawn independently of one another. Draw k of a band is seeded
+  with 20261204, k and the month's number, so that a rerun gives the same
+  band.
+- **Sector-matched.** Each selected pair, in rank order, is replaced by a
+  random pair from the same table whose two sectors are the same two, in
+  either order, and whose stocks are in no pair already placed. A selected
+  pair with no such pair left is left out of that book, which then holds
+  fewer pairs and is not scaled up; how many were left out is reported.
+- **Each random book is measured as a headline book is:** at the headline
+  setting, under both hedges, with the same engine, book by book in the
+  order they trade. Its statistic is the lower Sharpe of its two hedges.
+- **A band's 98.3rd percentile** is the linearly interpolated quantile of
+  that statistic over the 2,000 books.
+- **The halves of the period**, for the third verdict, are the first and the
+  second half of the run's sessions.
+- **Speed.** The baselines need about 24,000 runs of the engine, so the
+  engine's event loop was rewritten to carry positions in an array instead
+  of building a table for every event. Its rules did not change: run again,
+  the three headline books printed every figure identically and their
+  twelve files came out the same, the largest difference in any number
+  being zero.
