@@ -125,7 +125,50 @@ statistics over a lookback window, and print the table / write a CSV.
   that inside one interval. Its readings are in the protocol's last section,
   fixed before its first return (2026-12-05). `strategies.ENTRY` holds each
   strategy's own threshold (2 for the pairs rule); `--threshold` on the
-  command line overrides it for every strategy asked.
+  command line overrides it for every strategy asked. A carried pair goes on
+  only as the same pair (`going` in `pairs_plan`), never through a stock that
+  turns up in a new pair held the same way: the selected pairs are clusters
+  of sector peers whose pairing reshuffles, and the fix changed the plans of
+  100 of the 203 books (2026-12-05).
+- The verdict (`inverted_finder/baselines.py`, `assessment.py`):
+  `baselines.run_draws` forms the books one at a time and runs every draw of a
+  band through the engine a headline book uses; a draw is seeded with
+  `[SEED, draw, month]`. A band is judged on the lower Sharpe of the two
+  hedges at its 0.983 quantile (`nanquantile`: a book without a Sharpe is no
+  draw, and the verdict row says how many). `assessment.judge` refuses a book
+  that is not at its headline setting (`runner.headline`), and the command
+  line refuses `--baselines` together with `--top`, `--threshold`,
+  `--execution`, `--cost-bps` or `--rule`. The grid (`runner.grid`) holds no
+  verdict: the protocol's is for the headline only. A random book of the
+  inverse strategy draws from the whole table, mostly pairs that move
+  together, so its band is not like for like: the verdict table prints each
+  band's median turnover beside the headline's.
+- `python run_backtest.py --strategy all --baselines 2000` takes an hour and
+  a half on 14 processes (83 and 92 minutes measured). Start it apart from
+  the session (own process group, leaving the session's job: a background
+  task of the session died with it at the bands, 2026-12-05), with
+  `python -u`, a log of its own and an end-of-run line to wait on, and edit
+  nothing under `inverted_finder/` while it runs: every band spawns fresh
+  processes that import from disk. It writes `data/backtest_grid.csv`,
+  `backtest_baselines.csv` and `backtest_verdict.csv` beside each strategy's
+  three files. The verdict of 2026-12-05 is in the README's "Backtests"
+  section and in `docs/work/items/US-017.md`: no evidence that any of the
+  three strategies adds value.
+- Three slips a review caught that the tests could not (2026-12-05), each
+  with its trap: a hand-computed expected value that restates the code's own
+  expression tests nothing (the Sharpe's standard error was the one-period
+  formula applied to an annualised Sharpe), two reference frames were built
+  differently (SPY's above cash, the equal-weight universe's not), and state
+  kept under a key was compared by its parts (a carried pair recognised stock
+  by stock). Derive a test's value by another route than the code, build
+  every reference frame the same way, and compare keyed state by key.
+- The mutation harness (`tests/mutations/_runner.py`) runs only the tests
+  that take no argument and no fixture, so a rule's test must take neither to
+  count (the baselines' equality with `runner.run` is a loop inside one test
+  for that reason). A test that waited for an error counts as failed when
+  none comes. The harnesses cover `formation.py`, `backtest.py`,
+  `strategies.py`, `backtest_report.py` and, in `assessment_mutations.py`,
+  `assessment.py`, `baselines.py`, the grid and the verdict table.
 - A figure quoted in a story comes from the report, its CSV files, or a probe
   cross-checked against one of them: a probe that counted position legs as
   pairs reported a position on 72% of the pair-sessions where the months

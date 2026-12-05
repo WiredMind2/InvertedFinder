@@ -315,6 +315,77 @@ Prior window for stab: 2025-12-03 to 2026-06-04 (126 daily returns)
   before it is believed. The lag is chosen in the ranking window, so the prior
   window is the only untouched check.
 
+## Backtests
+
+Three monthly strategies built from the scans were backtested along
+[docs/backtest-protocol.md](docs/backtest-protocol.md), which was committed
+before any strategy return was computed. S&P 500 constituents, January 2010
+to November 2026 (203 monthly books), long/short and market-neutral, hedged
+with SPY and with the equal-weight universe of the month's eligible stocks.
+
+**None of the three beats the S&P 500 or improves a holding of it.** Under
+the protocol's rule, fixed in advance, the verdict on each is "no evidence
+that it adds value".
+
+| Headline: 25 pairs, open execution, 10 bps | above cash | Sharpe | 95% interval | random books | sector-matched books |
+|---|---|---|---|---|---|
+| Delayed pairs | -12.1% a year | -5.40 | [-5.89, -4.91] | -4.35 | -4.36 |
+| Inverse pairs | -32.3% a year | -6.68 | [-7.18, -6.18] | -7.35 | -7.32 |
+| The pairs rule | -0.5% a year | -0.18 | [-0.66, 0.29] | +0.11 | -0.00 |
+| SPY, the same sessions | +12.2% a year | 0.76 | [0.28, 1.24] | | |
+
+Sharpe is the annualised mean of daily returns above cash over their
+standard deviation, here on the book's weaker hedge. A band's figure is the
+98.3rd percentile of that Sharpe over 2,000 random books run through the same
+engine.
+
+- **Delayed pairs.** The link does not hold out of sample: a formation
+  strength of 0.333 at the median against a next-month correlation of
+  -0.007. The book turns over 124 times its capital a year and loses about
+  12% a year to that; even at zero cost it earns -0.9% a year. It does worse
+  than 93% of its random books and 95% of its sector-matched ones: the
+  strongest pairs were chosen no better than at random.
+- **Inverse pairs.** Nearly all of it is cost: 363 times its capital a year,
+  36% a year at 10 bps, on a gross return near zero (-0.8% a year at zero
+  cost). The pairs do not stay inverse: -0.182 at the median in the
+  formation window, -0.011 the next month. The book is above both its bands
+  only because random inverse books did worse still (a lower Sharpe of about
+  -8.1 at the median). Those books hold mostly pairs that move together and
+  turn over less (309 and 335 times a year against 363), so that band is not
+  a like-for-like comparison.
+- **The pairs rule.** A small gain before costs, +1.8% a year, that a 10 bps
+  cost more than eats: the break-even is +8.7 bps. At zero cost it would
+  earn +1.5% a year, Sharpe 0.52 [0.05, 1.00]. It is inside its bands (ahead
+  of 60% of the random books and 85% of the sector-matched ones, short of
+  the 98.3rd percentile): choosing the most correlated pairs did not set it
+  apart from chance.
+
+The grid holds no verdict. Its best cells are the pairs rule at zero cost
+with entry at one sigma, Sharpe 0.69 on the weaker hedge; judged that way no
+cell of the grid reaches SPY's 0.76, and at 10 bps none is above zero.
+
+```
+python run_backtest.py --download                  # once: freeze the history under data/
+python run_backtest.py                             # every strategy at the headline setting
+python run_backtest.py --strategy pairs --grid     # one strategy, and the whole grid
+python run_backtest.py --baselines 2000            # the verdict: about 90 minutes on 14 processes
+```
+
+Each strategy writes `data/backtest_<strategy>_{measures,months,pairs}.csv`.
+`--grid` adds `data/backtest_grid.csv` (24 settings a strategy, no verdict in
+it); `--baselines` adds `data/backtest_baselines.csv` and
+`data/backtest_verdict.csv`.
+
+Limits, printed with every result: the universe is survivors only, so
+long-side returns are flattered and spreads that never closed are missing;
+daily bars; no borrow availability, taxes or market impact beyond the fixed
+cost; a band is a null of random selection, not of a zero Sharpe; the delayed
+strategy holds one leg of each pair, so its returns are on half the gross
+exposure of the other two; there is no financing term on a net position.
+Over 16.9 years the standard error of a Sharpe is about 0.24, so "no
+evidence of an edge" is not "no edge". The verdict covers this universe,
+these rules and this period. Nothing here is automated for live trading.
+
 ## Tests
 
 ```
@@ -334,6 +405,7 @@ with `node --check` and has to be looked at in a browser after a change.
 ```
 run_scan.py               command line entry point
 run_ui.py                 local web page over the saved scans
+run_backtest.py           the monthly strategies backtested, along docs/backtest-protocol.md
 inverted_finder/
   cli.py                  options and orchestration
   universe.py             S&P 500 loader, ticker lists and files
@@ -344,8 +416,17 @@ inverted_finder/
   webui.py                the web page's server and JSON API over those files
   static/                 the page itself: HTML, a style sheet and a script, no framework
   config.py               paths and endpoints
+  history.py              a frozen daily history of opens and closes: download, freeze, load
+  formation.py            each month-end ranked on the data that existed then (pure)
+  backtest.py             the engine: positions, costs, hedges, measures (pure)
+  strategies.py           the three monthly strategies (pure)
+  runner.py               a library of books, one run, the protocol's grid (pure)
+  baselines.py            random and sector-matched books (pure)
+  assessment.py           the factor check, the overlay, the verdict (pure)
+  backtest_report.py      the backtest's tables and CSV files (pure)
 universe/sp500.txt        dated offline snapshot of the constituents
-tests/                    pytest, network-free
+docs/backtest-protocol.md the rule the backtests follow, fixed before any result
+tests/                    pytest, network-free; tests/mutations/ breaks one rule at a time
 docs/work/                work register (stories, definition of done)
 ```
 
