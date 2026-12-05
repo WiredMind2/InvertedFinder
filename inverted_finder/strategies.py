@@ -196,11 +196,11 @@ def pairs_plan(book: formation.Book, month: backtest.Month, held: Held, before: 
     next open and held open to open until the day after its exit signal, in
     one interval a pair for as long as it holds, so that a day slept into is
     paid on what the night made the position worth. What the book before
-    still held is closed at the first open unless this book holds on with
-    the same units: then its last night is the start of that holding, and
-    otherwise it earns that night alone. A stock this book cannot trade is
-    closed there without its night: a stock that stops trading earns nothing
-    after."""
+    still held is closed at the first open unless this book holds the same
+    pair on with the same units: then its last night is the start of that
+    holding, and otherwise it earns that night alone, whatever its stocks
+    do in a new pair. A stock this book cannot trade is closed there without
+    its night: a stock that stops trading earns nothing after."""
     sessions = len(month.days)
     plan = backtest.Plan()
     if execution == "close":
@@ -209,12 +209,16 @@ def pairs_plan(book: formation.Book, month: backtest.Month, held: Held, before: 
             plan.intervals.append(((t, backtest.CLOSE), (t + 1, backtest.CLOSE), row))
         return plan
     place = {ticker: i for i, ticker in enumerate(book.tickers)}
-    carried = np.zeros(len(book.tickers))
+    going = {  # what this book holds at its first read, pair by pair
+        (pair.first, pair.second): held.rows[0, place[pair.first]] for pair in held.pairs.itertuples(index=False)
+    }
+    carried, kept = np.zeros(len(book.tickers)), np.zeros(len(book.tickers))
     for (first, second), way in ({} if before is None else before.carried).items():
         if first in place and second in place:
             carried[place[first]] += way
             carried[place[second]] -= way
-    kept = np.where(held.rows[0] == carried, carried, 0.0)  # held over the night from the formation close, and on
+            if going.get((first, second)) == way:  # the same pair goes on the same way: over the night from the formation close
+                kept[place[first]], kept[place[second]] = way, -way
     if (carried - kept).any():
         plan.intervals.append(((0, backtest.CLOSE), (1, backtest.OPEN), carried - kept))
     for t, row in enumerate(held.rows):

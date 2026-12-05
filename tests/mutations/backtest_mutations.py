@@ -107,8 +107,28 @@ BREAKS = {
         "opening = opening",
     ),
     "measures: Sharpe interval without its own Sharpe": (
-        "error = sqrt((1.0 + sharpe * sharpe / 2.0) / years)",
+        "error = sqrt((1.0 + sharpe * sharpe / (2.0 * TRADING_DAYS)) / years)",
         "error = sqrt(1.0 / years)",
+    ),
+    "measures: the annualised Sharpe in the one-period formula": (
+        "error = sqrt((1.0 + sharpe * sharpe / (2.0 * TRADING_DAYS)) / years)",
+        "error = sqrt((1.0 + sharpe * sharpe / 2.0) / years)",
+    ),
+    "measures: Newey-West without its automatic lag": (
+        "return int(np.floor(4.0 * (count / 100.0) ** (2.0 / 9.0)))",
+        "return 0",
+    ),
+    "measures: Newey-West's lag rounded up": (
+        "return int(np.floor(4.0 * (count / 100.0) ** (2.0 / 9.0)))",
+        "return int(np.ceil(4.0 * (count / 100.0) ** (2.0 / 9.0)))",
+    ),
+    "intervals: a night never paid": (
+        "slept = day >= 1 and start <= (day - 1, CLOSE)",
+        "slept = False",
+    ),
+    "intervals: held through the session a position is left at an open": (
+        "awake = day >= 1 and start <= (day, OPEN) and end >= (day, CLOSE)",
+        "awake = day >= 1 and start <= (day, OPEN)",
     ),
     "measures: Newey-West without the Bartlett taper": (
         "variance += 2.0 * (1.0 - step / (lag + 1.0)) * (off[step:] @ off[:-step]) / count",

@@ -87,9 +87,9 @@ def _two(month_a, month_b=None):
     return closes, opens, [closes.index[126], closes.index[130]]
 
 
-def _pieces(closes: pd.DataFrame, opens: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _pieces(closes: pd.DataFrame, opens: pd.DataFrame, names=TWO) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Each session's pieces from the close before its open, row 0 being d_1: the night, the day, and both."""
-    close, opening = closes[TWO].to_numpy()[126:], opens[TWO].to_numpy()[126:]  # the formation close, then the sessions
+    close, opening = closes[names].to_numpy()[126:], opens[names].to_numpy()[126:]  # the formation close, then the sessions
     night = opening[1:] / close[:-1] - 1.0
     day = close[1:] / opening[1:] - 1.0
     return night, day, (1.0 + night) * (1.0 + day) - 1.0
@@ -253,6 +253,36 @@ def test_a_stock_the_next_book_cannot_trade_is_closed_where_that_book_starts():
         assert daily["gross"].sum() == pytest.approx(gain)
         assert daily["turnover"].sum() == 4.0 and [t for t, cost in enumerate(daily["cost"]) if cost > 0.0] == paid
         assert held[0].carried == {("A", "B"): 1.0} and held[1].carried == {}
+
+
+def test_a_stock_of_a_carried_pair_that_is_in_a_new_pair_keeps_its_night_and_the_new_pair_starts_at_the_open():
+    # Book 1 is long A and short B at its last close, A at 95. Book 2 selects A with C instead and is long A again
+    # from its formation close. A goes on holding, so A is not traded at the first open; B is bought there and C
+    # sold. The old pair earns its last night, both legs; the new pair earns nothing before that open.
+    closes, opens = _frames([95.97, 95.0, 95.5, 95.0, 100.0, 100.0, 100.0, 100.0])
+    closes["C"] = [100.0] * 130 + [101.0, 98.98, 98.98, 98.98, 98.98]
+    opens["C"] = closes["C"]
+    opens.iloc[131, opens.columns.get_loc("C")] = 98.98  # C gaps down 2% at the open of the next book's first session
+    formed, three = [closes.index[126], closes.index[130]], ["A", "B", "C"]
+
+    def pair(first: str, second: str) -> pd.DataFrame:
+        return pd.DataFrame(
+            {"rank": [1], "first": [first], "second": [second], "lag": [0], "strength": [0.9], "correlation": [0.9], "rank_strength": [0.9]}
+        )
+
+    night_all, day, _ = _pieces(closes, opens, three)
+    night, _, _ = _pieces(closes, opens)
+    for new_pair in (pair("A", "C"), pair("C", "A")):  # A the first stock of the new pair, then the second
+        daily, held = _run(closes, opens, formed, [_pair(), new_pair], "open", cost_bps=10.0, names=[three, three])
+
+        assert held[0].carried == {("A", "B"): 1.0} and held[1].rows[0].tolist() == [1.0, 0.0, -1.0]
+        assert held[1].rows[1:].tolist() == [[0.0, 0.0, 0.0]] * 3  # the spread back above its mean at that first close
+        kept = _pair_return(_pieces(closes, opens), 2, 5, "open")  # A against B to the open of e_1, its last night included
+        opened = (day[4][0] - day[4][2]) + (night_all[5][0] - night_all[5][2])  # A against C over e_1, to the open of e_2
+        assert daily["gross"].sum() == pytest.approx(kept + opened)
+        assert daily["overnight"].iloc[4] == pytest.approx(night[4][0] - night[4][1])  # the old pair's last night, both legs
+        assert daily["turnover"].sum() == 6.0 and daily["cost"].sum() == pytest.approx(0.006)  # in, B out and C in, out
+        assert [t for t, cost in enumerate(daily["cost"]) if cost > 0.0] == [1, 4, 5]
 
 
 def _own(seed: int, length: int) -> np.ndarray:

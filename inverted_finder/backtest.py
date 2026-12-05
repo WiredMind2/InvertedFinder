@@ -150,6 +150,11 @@ def _session(point: Point) -> int:
     return max(point[0], 1) - 1
 
 
+def nothing_held() -> _Held:
+    """Nothing held yet: what a run's first book is measured against."""
+    return _Held()
+
+
 def run_book(
     book: formation.Book, month: Month, plan: Plan, hedge: str, size: int, cost_bps: float, held: _Held
 ) -> dict[str, np.ndarray]:
@@ -213,16 +218,14 @@ def run_book(
     return figure
 
 
-def simulate(
-    books: list[tuple[formation.Book, Month, Plan]], hedge: str, size: int, cost_bps: float = COST_BPS
-) -> pd.DataFrame:
-    """Books run in the order they trade: daily figures, one row a session.
-    A position still held when the data ends is charged its exit."""
-    held = _Held()
-    frames = []
-    for book, month, plan in books:
-        figure = run_book(book, month, plan, hedge, size, cost_bps, held)
-        frames.append(pd.DataFrame({**figure, "cash": month.cash}, index=month.days))
+def book_frame(figure: dict[str, np.ndarray], month: Month) -> pd.DataFrame:
+    """One book's rows of the daily table."""
+    return pd.DataFrame({**figure, "cash": month.cash}, index=month.days)
+
+
+def finish(frames: list[pd.DataFrame], held: _Held, size: int, cost_bps: float) -> pd.DataFrame:
+    """The daily table of the books run so far, in the order they trade. A
+    position still held when the data ends is charged its exit."""
     daily = pd.concat(frames)
     scale = 1.0 / size
     stocks = sum(abs(left) for left in held.stocks.values())
@@ -236,6 +239,21 @@ def simulate(
     return daily
 
 
+def simulate(
+    books: list[tuple[formation.Book, Month, Plan]], hedge: str, size: int, cost_bps: float = COST_BPS
+) -> pd.DataFrame:
+    """Books run in the order they trade: daily figures, one row a session."""
+    held, frames = _Held(), []
+    for book, month, plan in books:
+        frames.append(book_frame(run_book(book, month, plan, hedge, size, cost_bps, held), month))
+    return finish(frames, held, size, cost_bps)
+
+
+def automatic_lag(count: int) -> int:
+    """Newey and West's automatic lag: the whole part of 4(n/100)^(2/9)."""
+    return int(np.floor(4.0 * (count / 100.0) ** (2.0 / 9.0)))
+
+
 def newey_west_t(values, lag: int | None = None) -> float:
     """t-statistic of the mean, with a Newey-West (Bartlett) standard error.
     The lag is Newey and West's automatic one unless `lag` is given."""
@@ -243,7 +261,7 @@ def newey_west_t(values, lag: int | None = None) -> float:
     count = len(values)
     if count < 3 or not np.isfinite(values).all():
         return float("nan")
-    lag = int(np.floor(4.0 * (count / 100.0) ** (2.0 / 9.0))) if lag is None else lag
+    lag = automatic_lag(count) if lag is None else lag
     mean = values.mean()
     off = values - mean
     variance = off @ off / count
@@ -274,7 +292,8 @@ def measures(daily: pd.DataFrame, spy: pd.Series | None = None) -> dict[str, flo
     mean = excess.mean()
     deviation = excess.std(ddof=1)
     sharpe = mean / deviation * sqrt(TRADING_DAYS) if deviation > 0.0 else float("nan")
-    error = sqrt((1.0 + sharpe * sharpe / 2.0) / years) if np.isfinite(sharpe) else float("nan")
+    # The standard error of a Sharpe is written for one period, sqrt((1 + S^2/2) / n): in a year's units S^2 is 252 times smaller
+    error = sqrt((1.0 + sharpe * sharpe / (2.0 * TRADING_DAYS)) / years) if np.isfinite(sharpe) else float("nan")
     total = daily["total"].to_numpy(dtype=float)
     months = pd.Series(excess, index=daily.index).groupby(daily.index.to_period("M")).sum()
 

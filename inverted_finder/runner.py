@@ -40,8 +40,8 @@ def library(
     universe = np.concatenate([month.universe.overnight + month.universe.carried for month in months]) if months else nothing
     cash = np.concatenate([month.cash for month in months]) if months else nothing
     days = pd.DatetimeIndex([day for month in months for day in month.days])
-    equal_weight = pd.DataFrame({"cash": cash, "excess": universe}, index=days)
-    equal_weight["total"] = (1.0 + equal_weight["excess"]) * (1.0 + cash) - 1.0
+    equal_weight = pd.DataFrame({"cash": cash, "total": universe}, index=days)
+    equal_weight["excess"] = equal_weight["total"] - cash  # above cash, as SPY's frame is
     return Library(source, books, months, backtest.benchmark(source), equal_weight[["total", "cash", "excess"]])
 
 
@@ -121,3 +121,41 @@ def run(
 def rules(chosen: Library, **setting) -> dict[str, Result]:
     """The inverse strategy under its three direction rules, the headline first."""
     return {rule: run(chosen, "inverse", rule=rule, **setting) for rule in strategies.RULES}
+
+
+HEADLINE = {"n": 25, "execution": "open", "cost_bps": backtest.COST_BPS}
+GRID_N = (10, 25, 50)
+GRID_THRESHOLD = {"delayed": (0.0, 1.0), "inverse": (0.0, 1.0), "pairs": (1.0, 2.0)}
+
+
+def headline(strategy: str) -> dict:
+    """The protocol's headline setting of a strategy: 25 pairs, the open
+    execution, 10 bps and its own signal threshold."""
+    return {**HEADLINE, "threshold": strategies.ENTRY[strategy]}
+
+
+def settings(strategy: str) -> list[dict]:
+    """The protocol's grid for a strategy: every N, threshold, execution and
+    cost, the headline first."""
+    grid = [
+        {"n": n, "threshold": threshold, "execution": execution, "cost_bps": cost_bps}
+        for n in GRID_N
+        for threshold in GRID_THRESHOLD[strategy]
+        for execution in backtest.EXECUTIONS
+        for cost_bps in (0.0, backtest.COST_BPS)
+    ]
+    return sorted(grid, key=lambda setting: setting != headline(strategy))
+
+
+def grid(chosen: Library, names=None) -> pd.DataFrame:
+    """Every setting of the grid run over a library: a row a setting and a
+    hedge, for the whole period, each strategy's headline first. There is no
+    verdict in it: the protocol's is for the headline, in `assessment`."""
+    rows = []
+    for name in list(names) if names is not None else list(strategies.STRATEGIES):
+        first = headline(name)
+        for setting in settings(name):
+            whole = run(chosen, name, **setting).measures().xs("whole", level=1)  # the levels: hedge, period
+            for hedge, figures in whole.iterrows():
+                rows.append({"strategy": name, **setting, "headline": setting == first, "hedge": hedge, **figures.to_dict()})
+    return pd.DataFrame(rows)

@@ -284,3 +284,80 @@ def _setting(result) -> dict:
         "execution": setting["execution"],
         "cost_bps": setting["cost_bps"],
     }
+
+
+VERDICT_HEADERS = [
+    "", "SPY hedge", "universe hedge", "lower Sharpe", "random 98.3%", "sector 98.3%", "SPY", "guard", "verdict",
+]
+VERDICT_LEGEND = (
+    "SPY hedge, universe hedge, lower Sharpe: the book's Sharpe above cash hedged with each instrument, and the "
+    "lower of the two, which is judged\nrandom 98.3%, sector 98.3%: the 98.3rd percentile of that lower Sharpe over "
+    "the random books and over the sector-matched books, both run through the same engine\nSPY: SPY's own Sharpe "
+    "above cash over the run's sessions | guard: the lower Sharpe strictly above both percentiles"
+)
+HEDGE_NAME = {"spy": "SPY", "universe": "the equal-weight universe"}
+
+
+def format_verdict(verdicts: pd.DataFrame) -> str:
+    """The protocol's verdict on each headline book, as text: one table, then
+    what is left of each book after SPY and the sectors and what it adds to a
+    holding of SPY. `verdicts` is `assessment.assess`'s first table."""
+    counts = sorted(set(verdicts[["random_books", "sector_books"]].to_numpy().ravel()))
+    books = " and ".join(f"{count:,} book{'' if count == 1 else 's'}" for count in counts) + " a band"
+    rows = [
+        [
+            TITLE[row.strategy],
+            _cell(row.sharpe_spy, "num"),
+            _cell(row.sharpe_universe, "num"),
+            _cell(row.lower, "num"),
+            _cell(row.random_limit, "num"),
+            _cell(row.sector_limit, "num"),
+            _cell(row.spy_sharpe, "num"),
+            "yes" if row.guard else "no",
+            row.verdict,
+        ]
+        for row in verdicts.itertuples(index=False)
+    ]
+    first = verdicts.iloc[0]
+    lines = [
+        "",
+        f"== The verdict: each headline book, traded from {first['traded_from']} to {first['traded_to']}, "
+        f"against {books} of each of the protocol's two bands ==",
+    ]
+    lines.append(report._render(VERDICT_HEADERS, rows, VERDICT_LEGEND, left={0}))
+    for row in verdicts.itertuples(index=False):
+        if row.random_without_sharpe or row.sector_without_sharpe:
+            lines += [
+                "",
+                f"{TITLE[row.strategy]}: {row.random_without_sharpe:,} of the random band's draws and "
+                f"{row.sector_without_sharpe:,} of the sector-matched band's have no Sharpe, and are left out of them.",
+            ]
+        lines += [
+            "",
+            f"{TITLE[row.strategy]}: after SPY and the sectors, {_cell(row.alpha_spy, 'pct')} a year hedged with SPY "
+            f"(NW t {_cell(row.alpha_t_spy, 'num')}), {_cell(row.alpha_universe, 'pct')} hedged with the equal-weight "
+            f"universe (NW t {_cell(row.alpha_t_universe, 'num')})",
+            f"  its lower variant is the one hedged with {HEDGE_NAME[row.lower_hedge]}. SPY alone over the run: Sharpe "
+            f"{_cell(row.spy_sharpe, 'num')}, {row.spy_wealth:.2f} times the money; SPY plus the book's excess return: "
+            f"Sharpe {_cell(row.with_book_sharpe, 'num')}, {_cell(row.with_book_wealth, 'num')} times. The book's "
+            f"excess return: {_cell(row.first_half, 'pct')} over the first half of the run, "
+            f"{_cell(row.second_half, 'pct')} over the second",
+            f"  A random book turns over {row.random_turnover:.1f}x a year (the median), a sector-matched one "
+            f"{row.sector_turnover:.1f}x.",
+        ]
+    lines += [
+        "",
+        f"Beside the bands, over the same sessions: SPY's Sharpe {_cell(first['spy_sharpe'], 'num')}, the "
+        f"equal-weight universe's {_cell(first['universe_sharpe'], 'num')}.",
+    ]
+    return "\n".join(lines)
+
+
+def write_frames(frames: dict[str, pd.DataFrame], stem) -> list[Path]:
+    """One CSV file a frame, under `stem`: the grid, the bands, the verdict."""
+    stem = Path(stem)
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    paths = [stem.with_name(f"{stem.name}_{name}.csv") for name in frames]
+    for path, frame in zip(paths, frames.values()):
+        frame.to_csv(path, index=False)
+    return paths

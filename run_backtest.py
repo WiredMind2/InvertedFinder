@@ -2,15 +2,18 @@
 docs/backtest-protocol.md.
 
 `python run_backtest.py --download` freezes the price history once; after
-that every run reads that file.
+that every run reads that file. `--baselines 2000` adds the protocol's
+verdict on each strategy's headline book; `--grid` the whole grid.
 """
 
 import argparse
+import os
 import sys
+import time
 
 import pandas as pd
 
-from inverted_finder import backtest_report, config, formation, history, runner, strategies
+from inverted_finder import assessment, backtest_report, baselines, config, formation, history, runner, strategies
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -59,6 +62,25 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--out", metavar="STEM", help="stem of the CSV files under data/ (default data/backtest_<strategy>)"
     )
+    judged = parser.add_argument_group("the protocol's verdict and grid")
+    judged.add_argument(
+        "--grid", action="store_true", help="run every setting of the protocol's grid as well and write it to a CSV file"
+    )
+    judged.add_argument(
+        "--baselines",
+        type=int,
+        default=None,
+        metavar="DRAWS",
+        help="judge each strategy's headline book as the protocol says, on DRAWS random books and DRAWS sector-matched "
+        "books (2,000 in the protocol); runs the grid as well",
+    )
+    judged.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        metavar="PROCESSES",
+        help="processes to run the baselines on (default: every processor but two)",
+    )
     return parser
 
 
@@ -104,9 +126,40 @@ def main(argv: list[str] | None = None) -> int:
     for name, results in runs:
         stem = args.out or config.DATA_DIR / f"backtest_{name}"
         written += backtest_report.write(results, stem)
+    whole = args.out or config.DATA_DIR / "backtest"
+    if args.grid or args.baselines is not None:
+        print(f"\nThe grid: {len(runner.settings(wanted[0]))} settings a strategy, {len(wanted)} strategies, run now.", flush=True)
+        table = runner.grid(chosen, wanted)
+        written += backtest_report.write_frames({"grid": table}, whole)
+    if args.baselines is not None:
+        workers = args.workers if args.workers is not None else max(1, (os.cpu_count() or 2) - 2)
+        print(
+            f"\nBoth bands of each strategy, {args.baselines:,} books a band, on {workers} process"
+            f"{'' if workers == 1 else 'es'}: every book is formed and run as a headline book is.",
+            flush=True,
+        )
+        started = time.monotonic()
+        verdicts, bands = assessment.assess(
+            chosen, {name: results[0] for name, results in runs}, args.baselines, workers,
+            done=lambda *notice: _band_done(time.monotonic() - started, *notice),
+        )
+        print(backtest_report.format_verdict(verdicts))
+        written += backtest_report.write_frames({"baselines": bands, "verdict": verdicts}, whole)
     print()
     print(f"Written under {written[0].parent}: " + ", ".join(path.name for path in written))
     return 0
+
+
+def _band_done(elapsed: float, strategy: str, band: str, draws: pd.DataFrame, books: int) -> None:
+    """A line as each band is run: the minutes so far, its books, its limit,
+    what its books held."""
+    left_out = f", {draws['left_out'].mean() / books:.1f} of them a book left without a match" if band == "sector" else ""
+    print(
+        f"  [{elapsed / 60:.0f} min] {backtest_report.TITLE[strategy]}, {band} band: {len(draws):,} book"
+        f"{'' if len(draws) == 1 else 's'} holding {draws['pairs'].mean() / books:.1f} pairs a book on average"
+        f"{left_out}; 98.3rd percentile of the lower Sharpe {baselines.band_limit(baselines.statistic(draws)):+.2f}",
+        flush=True,
+    )
 
 
 def _problems(args) -> list[str]:
@@ -122,6 +175,23 @@ def _problems(args) -> list[str]:
         problems.append("--out needs one --strategy: the files are named after it")
     if args.rule != "all" and args.strategy != "inverse":
         problems.append("--rule is for --strategy inverse")
+    if args.workers is not None and args.workers < 1:
+        problems.append("--workers must be at least 1")
+    if args.baselines is not None:
+        if args.baselines < 1:
+            problems.append("--baselines must be at least 1")
+        if args.rule != "all":
+            problems.append("--baselines judges the inverse strategy's headline rule: it cannot run with --rule")
+        wanted = list(strategies.STRATEGIES) if args.strategy == "all" else [args.strategy]
+        own = {strategies.ENTRY[name] for name in wanted}
+        at_headline = (args.top, args.execution, args.cost_bps) == (
+            runner.HEADLINE["n"], runner.HEADLINE["execution"], runner.HEADLINE["cost_bps"]
+        )
+        if not at_headline or (args.threshold is not None and own != {args.threshold}):
+            problems.append(
+                "--baselines judges the protocol's headline, 25 pairs, the open execution, 10 bps and each strategy's "
+                "own threshold: it cannot run with --top, --threshold, --execution or --cost-bps"
+            )
     months = {}
     for name, value in (("--start", args.start), ("--end", args.end)):
         if value is not None:

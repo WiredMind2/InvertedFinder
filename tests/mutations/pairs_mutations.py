@@ -103,8 +103,12 @@ PLAN = {
         "    if False:",
     ),
     "open: a position that goes on not held over its last night": (
-        "    kept = np.where(held.rows[0] == carried, carried, 0.0)  # held over the night from the formation close, and on",
-        "    kept = np.zeros_like(carried)",
+        "            if going.get((first, second)) == way:",
+        "            if False:",
+    ),
+    "a stock that goes on holding taken for its pair going on": (
+        "            if going.get((first, second)) == way:",
+        "            if held.rows[0, place[first]] == way:",
     ),
     "open: a position that goes on starting at the open, its night lost": (
         "            start = (0, backtest.CLOSE) if t == 0 and kept[first] != 0.0 else (t + 1, backtest.OPEN)",
@@ -184,6 +188,7 @@ RULE_TESTS = (  # the cases built by hand: they pin every line above in well und
     "test_a_spread_that_never_comes_back_is_closed_at_the_month_end_and_its_loss_counted",
     "test_the_next_book_reads_the_last_close_and_can_close_the_position_there",
     "test_a_stock_the_next_book_cannot_trade_is_closed_where_that_book_starts",
+    "test_a_stock_of_a_carried_pair_that_is_in_a_new_pair_keeps_its_night_and_the_new_pair_starts_at_the_open",
 )
 REPORT_TESTS = (
     "test_the_pairs_report_says_how_it_enters_and_what_the_rule_did",

@@ -23,12 +23,15 @@ def tests_of(test_module) -> tuple[list, list]:
 
 
 def failures(plain: list) -> list[str]:
-    """The names of the tests that fail or raise."""
+    """The names of the tests that fail or raise. A test that waited for an
+    error that never came fails like any other."""
     failed = []
     for test in plain:
         try:
             test()
-        except Exception:  # noqa: BLE001 - any failure is what we look for
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:  # noqa: BLE001 - any failure is what we look for, pytest's own Fail included
             failed.append(test.__name__)
     return failed
 

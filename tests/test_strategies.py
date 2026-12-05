@@ -1,5 +1,4 @@
 import tempfile
-from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,12 +8,11 @@ import pytest
 
 import run_backtest
 from helpers import gbm_returns, make_closes
-from inverted_finder import backtest, backtest_report, config, formation, history, runner, strategies, universe
+from inverted_finder import backtest, backtest_report, formation, history, runner, strategies
 
 START = "2024-01-02"
 REFERENCES = ("SPY", "BIL")
 PLANTED = {("LEAD", "FOLL"), ("NLEAD", "NFOLL"), ("L2", "F2"), ("L3", "F3"), ("L4", "F4")}
-TICKERS = [f"T{k}" for k in range(12)]
 
 
 def _market(length: int = 900, noise: int = 11, planted: bool = True) -> dict:
@@ -281,6 +279,21 @@ def test_a_run_is_written_to_three_files():
     assert (measured["strategy"] == "delayed").all() and (measured["n"] == 4).all() and measured["rule"].isna().all()
 
 
+def test_the_equal_weight_universe_is_shown_above_cash_as_spy_is():
+    chosen = _every_month(_market(length=330, noise=3))
+    frame = chosen.equal_weight
+
+    closes = chosen.source.close  # built again from the closes: each month's eligible stocks at equal weight, close to close
+    raw = np.concatenate([closes[book.tickers].pct_change().loc[book.traded].mean(axis=1).to_numpy() for book in chosen.books])
+    cash = chosen.spy["cash"].reindex(frame.index).to_numpy()
+
+    np.testing.assert_allclose(frame["total"], raw, atol=1e-12)
+    np.testing.assert_allclose(frame["excess"], raw - cash, atol=1e-12)  # above cash, as SPY's frame is
+    np.testing.assert_allclose(frame["cash"], cash)
+    spy = chosen.spy.reindex(frame.index)
+    np.testing.assert_allclose(spy["excess"], spy["total"] - spy["cash"])
+
+
 def test_a_run_is_refused_for_a_setting_that_cannot_be_run(capsys):
     for argv, message in (
         (["--top", "0"], "--top must be at least 1"),
@@ -289,36 +302,15 @@ def test_a_run_is_refused_for_a_setting_that_cannot_be_run(capsys):
         (["--start", "2026-05", "--end", "2025-01"], "--start is after --end"),
         (["--strategy", "all", "--out", "x"], "--out needs one --strategy"),
         (["--strategy", "delayed", "--rule", "reversal"], "--rule is for --strategy inverse"),
+        (["--baselines", "0"], "--baselines must be at least 1"),
+        (["--workers", "0"], "--workers must be at least 1"),
+        (["--baselines", "5", "--top", "50"], "--baselines judges the protocol's headline, 25 pairs, the open execution"),
+        (["--baselines", "5", "--execution", "close"], "--baselines judges the protocol's headline"),
+        (["--baselines", "5", "--threshold", "1"], "--baselines judges the protocol's headline"),  # 2 is the pairs rule's own
+        (["--strategy", "inverse", "--baselines", "5", "--rule", "reversal"], "--baselines judges the inverse strategy's headline rule"),
     ):
         assert run_backtest.main(argv) == 2
         assert message in capsys.readouterr().err
-
-
-@pytest.fixture
-def frozen(tmp_path, monkeypatch):
-    """A frozen synthetic history under data/: twenty-three months of twelve stocks, SPY and a steady BIL."""
-    data = tmp_path / "data"
-    data.mkdir()
-    monkeypatch.setattr(config, "DATA_DIR", data)
-    monkeypatch.setattr(config, "SP500_CACHE", tmp_path / "sp500.csv")
-    (tmp_path / "sp500.csv").write_text(
-        "Symbol,Security,GICS Sector,Date added\n" + "".join(f"{t},Stock {t},Test,2000-01-01\n" for t in TICKERS),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(universe, "load_sp500", lambda refresh=False: TICKERS)
-    days = pd.bdate_range(end="2025-12-31", periods=480)
-    names = [*TICKERS, "SPY", "BIL"]
-    close = 100.0 * np.cumprod(1.0 + np.random.default_rng(1).normal(0.0, 0.01, (len(days), len(names))), axis=0)
-    close[:, -1] = 100.0 * 1.0001 ** np.arange(len(days))
-    close = pd.DataFrame(close, index=days.tz_localize("America/New_York"), columns=names)
-    opening = close * (1.0 + np.random.default_rng(2).normal(0.0, 0.002, close.shape))
-
-    def fetch(tickers, start, end, fields):
-        return {"Open": opening[list(tickers)], "Close": close[list(tickers)]}, []
-
-    path, missing = history.freeze_history(data, today=date(2026, 1, 2), fetch=fetch)
-    assert missing == []
-    return data
 
 
 def test_run_backtest_reports_the_delayed_strategy_and_reruns_to_the_same_numbers(frozen, capsys, tmp_path):
@@ -354,8 +346,7 @@ def test_run_backtest_without_a_strategy_runs_every_strategy(frozen, capsys):
         "backtest_inverse_measures.csv", "backtest_inverse_months.csv", "backtest_inverse_pairs.csv",
         "backtest_pairs_measures.csv", "backtest_pairs_months.csv", "backtest_pairs_pairs.csv",
     ]
-    manifest = history.latest_history(frozen)
-    assert history.load_history(manifest).close.shape == (480, len(TICKERS) + 2)
+    assert history.load_history(history.latest_history(frozen)).close.shape == (480, 14)  # twelve stocks, SPY and BIL
 
 
 def test_run_backtest_reports_the_inverse_rules_and_reruns_to_the_same_numbers(frozen, capsys, tmp_path):

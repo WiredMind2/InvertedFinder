@@ -128,6 +128,22 @@ def test_under_the_open_execution_a_one_day_position_earns_that_session_only():
     np.testing.assert_allclose(daily["total"], (1.0 + daily["intraday"] - daily["cost"]) * 1.0001 - 1.0)
 
 
+def test_an_interval_is_awake_only_until_the_close_it_is_held_through():
+    # Held from the formation close to the open of d_1 only: the night into d_1, then nothing. Held again from the
+    # close of d_1 to the open of d_3: the nights into d_2 and d_3, the day of d_2, and no day on d_3.
+    book = _book(DAYS[:5])
+    row = np.array([1.0, -1.0, 0.0])
+    plan = backtest.Plan()
+    plan.intervals.extend([((0, backtest.CLOSE), (1, backtest.OPEN), row), ((1, backtest.CLOSE), (3, backtest.OPEN), row)])
+
+    daily = backtest.simulate([(book, backtest.month_of(SOURCE, book), plan)], hedge="none", size=1)
+
+    a, b = ([_leg("A", day) for day in (1, 2, 3)], [_leg("B", day) for day in (1, 2, 3)])
+    np.testing.assert_allclose(daily["overnight"], [a[0][0] - b[0][0], a[1][0] - b[1][0], a[2][0] - b[2][0], 0.0])
+    np.testing.assert_allclose(daily["intraday"], [0.0, a[1][1] - b[1][1], 0.0, 0.0])
+    np.testing.assert_allclose(daily["gross_exposure"], [0.0, 2.0, 0.0, 0.0])  # held through d_2 only
+
+
 def test_a_pair_is_the_size_of_the_book_over_n():
     daily = _run(_book(DAYS[:4]), _three_days(), size=25)
 
@@ -281,8 +297,9 @@ def test_measures_equal_hand_computed_values():
 
     years = 5 / 252
     mean, deviation = excess.mean(), excess.std(ddof=1)
-    sharpe = mean / deviation * sqrt(252)
-    error = sqrt((1.0 + sharpe * sharpe / 2.0) / years)
+    daily_sharpe = mean / deviation
+    sharpe = daily_sharpe * sqrt(252)
+    error = sqrt((1.0 + daily_sharpe * daily_sharpe / 2.0) / 5) * sqrt(252)  # the standard error of a Sharpe is written for one period: here a session, carried to a year
     wealth = in_all = peak = 1.0
     worst = 0.0
     for above_cash, whole in zip(excess, daily["total"]):
