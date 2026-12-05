@@ -173,6 +173,15 @@ statistics over a lookback window, and print the table / write a CSV.
   cross-checked against one of them: a probe that counted position legs as
   pairs reported a position on 72% of the pair-sessions where the months
   file's cost implies 36% (2026-12-05).
+- A quoted figure is checked by deriving it from the files, never by looking
+  a typed string up in the text, and a "none" is a sum over the file: a
+  checker that searched the stories for hand-typed figures passed while the
+  text said no selected pair was left without a sector match "for the
+  others", and the pairs rule's band held 26 over its 2,000 draws under a
+  progress line that printed 0.0 (2026-12-05). A paragraph that records a
+  result measured before a fix is measured again after it or says which of
+  its figures moved: the pairs rule's 2020 read +8.8% before the fix of its
+  plan and +8.2% after.
 - Yahoo: daily bars via yfinance with `auto_adjust=True`, so `Close` is
   split/dividend-adjusted. yfinance logs per-symbol failures instead of
   raising them: a symbol Yahoo does not know comes back as an all-NaN or
