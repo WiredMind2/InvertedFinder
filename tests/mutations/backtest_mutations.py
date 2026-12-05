@@ -22,16 +22,40 @@ BREAKS = {
         'figure["overnight"][t] += scale * (row @ month.overnight[t])',
         'figure["overnight"][t] += 0.0',
     ),
-    "costs: charged on the position, not its change": (
-        "change = weights.sub(held.stocks, fill_value=0.0).abs().sum()",
-        "change = weights.abs().sum()",
+    "costs: a book's first event charged on the position, not its change": (
+        "            change = np.abs(row - carried).sum() + outside",
+        "            change = np.abs(row).sum() + outside",
+    ),
+    "costs: the events after charged on the position, not its change": (
+        "            change = np.abs(row - previous).sum()",
+        "            change = np.abs(row).sum()",
+    ),
+    "costs: what the book before held forgotten": (
+        "            carried = np.array([held.stocks.get(ticker, 0.0) for ticker in names])",
+        "            carried = np.zeros(len(names))",
+    ),
+    "costs: a stock the book cannot trade closed for free": (
+        "            change = np.abs(row - carried).sum() + outside",
+        "            change = np.abs(row - carried).sum()",
+    ),
+    "costs: what a book holds not carried into the book after it": (
+        "        held.stocks = {ticker: float(left) for ticker, left in zip(names, previous) if left != 0.0}",
+        "        held.stocks = {}",
+    ),
+    "costs: the hedge not carried from book to book": (
+        "        held.hedge = hedged",
+        "        held.hedge = 0.0",
+    ),
+    "costs: the hedge's change measured against the event before the book, every time": (
+        "        previous, hedged = row, units",
+        "        previous = row",
     ),
     "costs: the exit at the end of the data is free": (
         'daily.iloc[-1, daily.columns.get_loc("cost")] += (cost_bps / 1e4 * stocks + HEDGE_COST_BPS / 1e4 * abs(held.hedge)) * scale',
         "pass",
     ),
     "costs: the hedge's change is free": (
-        "cost += HEDGE_COST_BPS / 1e4 * abs(units - held.hedge)",
+        "cost += HEDGE_COST_BPS / 1e4 * abs(units - hedged)",
         "pass",
     ),
     "costs: a book's entry lands on its last session, not its first": (

@@ -192,6 +192,32 @@ def test_costs_fall_on_the_change_in_net_position_across_pairs_and_month_ends():
     np.testing.assert_allclose(hedged["cost"], [0.0021, 0.0, 0.0001, 0.002])  # the new book's betas move the hedge at the month-end
 
 
+def test_a_stock_the_next_book_cannot_trade_is_closed_and_charged_at_its_first_event():
+    first = _book(DAYS[:3])  # formed at d_0, trades d_1 and d_2: long A and short B, both held at its last close
+    second = _book(DAYS[2:5])
+    second = formation.Book(  # formed at d_2: its universe has A and C only; with A alone the hedge is the same one unit
+        second.formed_on, second.traded, ["A", "C"], second.returns, second.scan, second.vol,
+        np.array([1.0, 1.0]), np.array([1.0, 1.0]),
+    )
+    held = np.array([[1.0, -1.0, 0.0], [1.0, -1.0, 0.0]])
+    keeps_a = np.array([[1.0, 0.0], [0.0, 0.0]])  # A goes on being held; it is sold at the close of d_3
+
+    def run(hedge: str):
+        books = [
+            (book, backtest.month_of(SOURCE, book), backtest.one_day(rows, "close"))
+            for book, rows in ((first, held), (second, keeps_a))
+        ]
+        return backtest.simulate(books, hedge=hedge, size=1)
+
+    a = [_leg("A", day) for day in (1, 2, 3)]
+    for hedge, unit in (("none", 0.0), ("spy", 0.0001)):  # a unit of hedge, in with the position and out with A
+        daily = run(hedge)
+        # in at the close of d_0; at the close of d_2, B is bought back and A, kept, is not charged again; A is sold at the close of d_3
+        np.testing.assert_allclose(daily["cost"], [0.002 + unit, 0.0, 0.002 + unit, 0.0])
+        np.testing.assert_allclose(daily["turnover"], [2.0, 0.0, 2.0, 0.0])
+        np.testing.assert_allclose(daily["gross"][2:], [a[2][0] + a[2][1], 0.0])  # B earns nothing after the month-end
+
+
 def test_a_stock_that_stops_trading_is_held_at_its_last_price():
     closing, opening = CLOSING.copy(), OPENING.copy()
     closing.loc[DAYS[3]:, "B"] = np.nan  # B's last price is its close of d_2

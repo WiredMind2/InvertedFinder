@@ -137,10 +137,11 @@ def one_day(decided: np.ndarray, execution: str) -> Plan:
 
 class _Held:
     """What is held right now, carried from book to book in the order they
-    trade: each stock's net position in pair units, and the hedge units."""
+    trade: each stock's net position in pair units, by ticker, and the
+    hedge units. A stock with no position is not listed."""
 
     def __init__(self) -> None:
-        self.stocks = pd.Series(dtype=float)
+        self.stocks: dict[str, float] = {}
         self.hedge = 0.0
 
 
@@ -161,19 +162,29 @@ def run_book(
     scale = 1.0 / size  # a pair unit, as a share of the book
     figure = {name: np.zeros(len(month.days)) for name in FIGURES}
     names = book.tickers
+    known = set(names)
+    previous = None  # the row of the event before, in this book's order of stocks
+    hedged = held.hedge  # the hedge units of the event before
 
     for point, row in plan.events:
-        weights = pd.Series(row, index=names)
-        change = weights.sub(held.stocks, fill_value=0.0).abs().sum()  # by ticker, whatever each book's order
+        if previous is None:  # the book's first event, against what the book before left: by ticker, whatever each book's order
+            carried = np.array([held.stocks.get(ticker, 0.0) for ticker in names])
+            outside = sum(abs(left) for ticker, left in held.stocks.items() if ticker not in known)
+            change = np.abs(row - carried).sum() + outside
+        else:
+            change = np.abs(row - previous).sum()
         units = -(row @ betas) if betas is not None else 0.0
         cost = cost_bps / 1e4 * change
         if betas is not None:
-            cost += HEDGE_COST_BPS / 1e4 * abs(units - held.hedge)
+            cost += HEDGE_COST_BPS / 1e4 * abs(units - hedged)
         figure["cost"][_session(point)] += cost * scale
         figure["turnover"][_session(point)] += change * scale
         if betas is not None:
-            figure["hedge_turnover"][_session(point)] += abs(units - held.hedge) * scale
-        held.stocks, held.hedge = weights, units
+            figure["hedge_turnover"][_session(point)] += abs(units - hedged) * scale
+        previous, hedged = row, units
+    if previous is not None:
+        held.stocks = {ticker: float(left) for ticker, left in zip(names, previous) if left != 0.0}
+        held.hedge = hedged
 
     for start, end, row in plan.intervals:
         units = -(row @ betas) if betas is not None else 0.0
@@ -214,7 +225,7 @@ def simulate(
         frames.append(pd.DataFrame({**figure, "cash": month.cash}, index=month.days))
     daily = pd.concat(frames)
     scale = 1.0 / size
-    stocks = held.stocks.abs().sum()
+    stocks = sum(abs(left) for left in held.stocks.values())
     daily.iloc[-1, daily.columns.get_loc("cost")] += (cost_bps / 1e4 * stocks + HEDGE_COST_BPS / 1e4 * abs(held.hedge)) * scale
     daily.iloc[-1, daily.columns.get_loc("turnover")] += stocks * scale
     daily.iloc[-1, daily.columns.get_loc("hedge_turnover")] += abs(held.hedge) * scale
