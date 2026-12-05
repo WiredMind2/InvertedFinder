@@ -42,15 +42,25 @@ def load(source: str, path: Path, package: str) -> types.ModuleType:
     return module
 
 
-def check(test_module, attribute: str, breaks: dict[str, tuple[str, str]], path: Path, package: str) -> int:
+def check(
+    test_module,
+    attribute: str,
+    breaks: dict[str, tuple[str, str]],
+    path: Path,
+    package: str,
+    only: tuple[str, ...] | None = None,
+) -> int:
     """Replace one line of the module behind `test_module.attribute` at a
-    time and run the test module's tests that need no fixture. Returns the
-    number of breaks no test noticed."""
+    time and run the test module's tests that need no fixture, or only those
+    `only` names. Returns the number of breaks no test noticed."""
     original = getattr(test_module, attribute)
     source = path.read_text(encoding="utf-8")
     plain, with_fixtures = tests_of(test_module)
+    plain = [test for test in plain if only is None or test.__name__ in only]
     if with_fixtures:
-        print(f"{len(with_fixtures)} test(s) need pytest's fixtures and are left to it: {with_fixtures}")
+        print(f"{len(with_fixtures)} test(s) need pytest's fixtures and are left to it")
+    if only is not None:
+        print(f"{len(plain)} test(s) run: {', '.join(sorted(only))}")
     intact = failures(plain)
     if intact:
         print(f"the module as it stands fails {len(intact)} test(s): {intact}")

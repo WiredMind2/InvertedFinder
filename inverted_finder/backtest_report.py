@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import backtest, report
+from . import backtest, report, strategies
 
 TITLE = {"delayed": "Delayed pairs", "inverse": "Inverse pairs", "pairs": "The pairs rule"}
 ROWS = (("none", "unhedged"), ("spy", "hedged with SPY"), ("universe", "hedged with the equal-weight universe"))
@@ -46,6 +46,15 @@ LIMITS = (
     "covers this universe, these rules and this period. Nothing here is automated for live trading: "
     "results are statistics, not advice."
 )
+HEADLINE_NOTE = (
+    f"The protocol's verdict is for this rule: the {strategies.HEADLINE_RULE} rule is the headline of "
+    "the inverse strategy."
+)
+REPORTED_NOTE = (
+    "Reported without a verdict: for this strategy the protocol's verdict is for the "
+    f"{strategies.HEADLINE_RULE} rule."
+)
+FILES = ("measures", "months", "pairs")
 
 
 def _cell(value, kind: str) -> str:
@@ -76,16 +85,19 @@ def format_result(result, chosen) -> str:
     measures = result.measures()
     first = result.daily[next(iter(result.daily))]
     setting = result.setting
+    rule = setting.get("rule")
+    named = f"{TITLE[result.strategy]}{', ' + rule + ' rule' if rule else ''}"
     lines = [
-        f"{TITLE[result.strategy]}: at most {setting['n']} pairs a book, threshold {setting['threshold']:g} sigma, "
+        f"{named}: at most {setting['n']} pairs a book, threshold {setting['threshold']:g} sigma, "
         f"{setting['execution']} execution, {setting['cost_bps']:g} bps a unit of change",
         f"History {chosen.source.path.name}, frozen {chosen.source.frozen_on}: {len(result.books)} books. "
         "Protocol: docs/backtest-protocol.md",
     ]
-    for period in backtest.PERIODS:
+    if rule:
+        lines.append(HEADLINE_NOTE if rule == strategies.HEADLINE_RULE else REPORTED_NOTE)
+    periods = [period for period in backtest.PERIODS if not backtest.by_period(first)[period].empty]
+    for period in periods:
         cut = backtest.by_period(first)[period]
-        if cut.empty:
-            continue  # a history too short for that period
         lines.append("")
         lines.append(f"== {PERIOD_TITLE[period]}: {cut.index[0]:%Y-%m-%d} to {cut.index[-1]:%Y-%m-%d} ==")
         rows = [_row(label, measures.loc[hedge, period], True) for hedge, label in ROWS if hedge in result.daily]
@@ -94,20 +106,20 @@ def format_result(result, chosen) -> str:
         cash = chosen.spy["cash"].reindex(cut.index).to_numpy()
         in_all = np.prod(1.0 + cash) ** (backtest.TRADING_DAYS / len(cash)) - 1.0
         rows.append(_row("cash (BIL)", {"total_year": in_all}, False))
-        lines.append(report._render(HEADERS, rows, LEGEND, left={0}))
+        lines.append(report._render(HEADERS, rows, LEGEND if period == periods[-1] else "", left={0}))
     counts = result.pairs_a_month()
     lines.append("")
     lines.append(
         f"Pairs a month: {counts.mean():.1f} on average, fewest {int(counts.min())} "
         f"(formed {counts.idxmin():%Y-%m-%d}), most {int(counts.max())}"
     )
-    if len(result.pairs) and "realised" in result.pairs:
-        lines.extend(_formation_against_realised(result))
+    if len(result.pairs):
+        lines.extend(_delayed_summary(result) if result.strategy == "delayed" else _inverse_summary(result))
     lines.extend(["", "Limits: " + LIMITS])
     return "\n".join(lines)
 
 
-def _formation_against_realised(result) -> list[str]:
+def _delayed_summary(result) -> list[str]:
     """Formation strength beside what the next month showed, all together and by rank."""
     pairs = result.pairs.dropna(subset=["realised"])
     quarter = np.ceil(pairs["rank"] / result.setting["n"] * 4).clip(1, 4).astype(int)
@@ -128,34 +140,108 @@ def _formation_against_realised(result) -> list[str]:
     return lines
 
 
-def write(result, stem) -> list[Path]:
-    """Three CSV files under `stem`: the measures, a month a row, a selected pair a row."""
+def _inverse_summary(result) -> list[str]:
+    """The same-day link kept or not, the autocorrelation of the relative return
+    in its window and the next month, and the median formation correlation and
+    the share of negative pairs by year: a book of the N most negative pairs
+    holds the least positive ones in the months with fewer negative pairs."""
+    pairs = result.pairs
+    known = pairs.dropna(subset=["realised"])
+    window, after = pairs["autocorrelation"], pairs["realised_autocorrelation"]
+    both = pairs[window.notna() & after.notna()]
+    lines = [
+        "",
+        "Formation correlation against the correlation the next month showed on the day, counted in the "
+        "direction the formation found (a positive number: the pair stayed inverse):",
+        f"  {len(known)} pairs: formation median {known['correlation'].median():+.3f}, realised median "
+        f"{known['realised'].median():+.3f}; stayed inverse (above 0) for {(known['realised'] > 0).mean():.0%} "
+        f"of the pairs",
+        "",
+        "The lag-1 autocorrelation of the pair's relative return (the first stock's less the second's, "
+        "each in units of its formation volatility):",
+        f"  in the formation window: median {window.median():+.3f}; the next month: median "
+        f"{after.median():+.3f}; the same sign for {(np.sign(both['autocorrelation']) == np.sign(both['realised_autocorrelation'])).mean():.0%} "
+        f"of {len(both)} pairs",
+    ]
+    if result.setting.get("rule") == strategies.HEADLINE_RULE:
+        lines.append(
+            f"  under the {strategies.HEADLINE_RULE} rule: reversal for {(pairs['direction'] == 'reversal').mean():.0%} "
+            f"of the pairs, continuation for {(pairs['direction'] == 'continuation').mean():.0%}"
+        )
+    by_year = pairs.groupby(pairs["formed_on"].dt.year)
+    negative = (pairs["correlation"] < 0).mean()
+    lines.append("")
+    lines.append(
+        f"{negative:.1%} of the {len(pairs)} selected pairs had a negative formation correlation. The others are the "
+        f"least positive pairs: in those months fewer than {result.setting['n']} negative pairs could be picked."
+    )
+    lines.append(
+        "Formation correlation of the selected pairs by the year they were formed: the median, then the share negative:"
+    )
+    years = list(by_year["correlation"].median().index)
+    for start in range(0, len(years), 8):
+        chunk = years[start : start + 8]
+        lines.append("  " + "  ".join(f"{year:>7d}" for year in chunk))
+        lines.append("  " + "  ".join(f"{by_year['correlation'].median()[year]:>+7.3f}" for year in chunk))
+        lines.append("  " + "  ".join(f"{(by_year.get_group(year)['correlation'] < 0).mean():>7.0%}" for year in chunk))
+    return lines
+
+
+def write(results, stem) -> list[Path]:
+    """Three CSV files under `stem`: the measures, a month a row, a selected
+    pair a row. One run or several (the inverse strategy's rules) stack in
+    the same files, each row saying which strategy, setting and rule it is."""
+    results = [results] if hasattr(results, "measures") else list(results)
     stem = Path(stem)
     stem.parent.mkdir(parents=True, exist_ok=True)
-    measures = result.measures()
-    measures.index.names = ["hedge", "period"]
-    paths = [stem.with_name(f"{stem.name}_{part}.csv") for part in ("measures", "months", "pairs")]
-    measures.reset_index().to_csv(paths[0], index=False)
+    paths = [stem.with_name(f"{stem.name}_{name}.csv") for name in FILES]
+
+    measured = []
+    for result in results:
+        table = result.measures()
+        table.index.names = ["hedge", "period"]
+        measured.append(table.reset_index().assign(**_setting(result)))
+    pd.concat(measured, ignore_index=True).to_csv(paths[0], index=False)
 
     rows = []
-    for hedge, daily in result.daily.items():
-        for book, count in zip(result.books, result.pairs_a_month()):
-            part = daily.loc[book.traded]
-            rows.append(
-                {
-                    "hedge": hedge,
-                    "formed_on": book.formed_on,
-                    "traded_from": part.index[0],
-                    "traded_to": part.index[-1],
-                    "pairs": int(count),
-                    "excess": np.prod(1.0 + part["excess"].to_numpy()) - 1.0,
-                    "total": np.prod(1.0 + part["total"].to_numpy()) - 1.0,
-                    "gross": part["gross"].sum(),
-                    "hedge_pnl": part["hedge"].sum(),
-                    "cost": part["cost"].sum(),
-                    "borrow": part["borrow"].sum(),
-                }
-            )
+    for result in results:
+        counts = result.pairs_a_month()
+        for hedge, daily in result.daily.items():
+            for book, count in zip(result.books, counts):
+                part = daily.loc[book.traded]
+                rows.append(
+                    {
+                        **_setting(result),
+                        "hedge": hedge,
+                        "formed_on": book.formed_on,
+                        "traded_from": part.index[0],
+                        "traded_to": part.index[-1],
+                        "pairs": int(count),
+                        "excess": np.prod(1.0 + part["excess"].to_numpy()) - 1.0,
+                        "total": np.prod(1.0 + part["total"].to_numpy()) - 1.0,
+                        "gross": part["gross"].sum(),
+                        "hedge_pnl": part["hedge"].sum(),
+                        "cost": part["cost"].sum(),
+                        "borrow": part["borrow"].sum(),
+                    }
+                )
     pd.DataFrame(rows).to_csv(paths[1], index=False)
-    result.pairs.to_csv(paths[2], index=False)
+
+    listed = []
+    for result in results:
+        listed.append(result.pairs.assign(strategy=result.strategy, rule=result.setting.get("rule", "")))
+    pd.concat(listed, ignore_index=True).to_csv(paths[2], index=False)
     return paths
+
+
+def _setting(result) -> dict:
+    """The columns that say which run a row belongs to."""
+    setting = result.setting
+    return {
+        "strategy": result.strategy,
+        "rule": setting.get("rule", ""),
+        "n": setting["n"],
+        "threshold": setting["threshold"],
+        "execution": setting["execution"],
+        "cost_bps": setting["cost_bps"],
+    }

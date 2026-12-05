@@ -97,8 +97,8 @@ statistics over a lookback window, and print the table / write a CSV.
 - A strategy (`inverted_finder/strategies.py`) returns, for one book, one
   row a decision in pair units: row t is what the book holds after the
   signal at the close of d_t, and `backtest.one_day` turns the rows into a
-  plan. `strategies.library(source)` forms the books once;
-  `strategies.run(library, strategy, ...)` runs one setting over them under
+  plan. `runner.library(source)` forms the books once;
+  `runner.run(library, strategy, ...)` runs one setting over them under
   the three hedges at once. A new strategy needs a hand-built case for the
   day its signal answers, a planted link that pays and stops paying when
   the signal is a day late, a market without links that earns nothing, and
@@ -106,6 +106,19 @@ statistics over a lookback window, and print the table / write a CSV.
   reference rows (SPY, the equal-weight universe, cash) are measured over
   the run's own sessions, not over the whole history: the first report
   showed SPY from 2007 in a table headed 2010 (2026-12-04).
+- The inverse strategy's three direction rules are one function
+  (`strategies.inverse(..., rule=...)`) run by `runner.rules(library, ...)`;
+  only `HEADLINE_RULE` gets the protocol's verdict and the report says so
+  under each rule. The rules stack in the same three files behind a `rule`
+  column; a pair's own column is `direction`, never `rule`. "The N most
+  negatively correlated pairs" has no floor on the correlation: in 2010 a
+  typical book offered 8.5 negative pairs, so 15% of the pairs selected over
+  2010-2026 were positive, and the report prints that share by year. A result
+  never changes the headline: "negative pairs only" is an exploratory variant.
+- A figure quoted in a story comes from the report, its CSV files, or a probe
+  cross-checked against one of them: a probe that counted position legs as
+  pairs reported a position on 72% of the pair-sessions where the months
+  file's cost implies 36% (2026-12-05).
 - Yahoo: daily bars via yfinance with `auto_adjust=True`, so `Close` is
   split/dividend-adjusted. yfinance logs per-symbol failures instead of
   raising them: a symbol Yahoo does not know comes back as an all-NaN or

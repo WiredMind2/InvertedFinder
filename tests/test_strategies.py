@@ -1,5 +1,7 @@
+import tempfile
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -7,7 +9,7 @@ import pytest
 
 import run_backtest
 from helpers import gbm_returns, make_closes
-from inverted_finder import backtest, backtest_report, config, formation, history, strategies, universe
+from inverted_finder import backtest, backtest_report, config, formation, history, runner, strategies, universe
 
 START = "2024-01-02"
 REFERENCES = ("SPY", "BIL")
@@ -59,8 +61,8 @@ def _source(series, start: str = START) -> history.History:
     return history.History(open=opening, close=closes, members=members, frozen_on="test", path=Path("none"))
 
 
-def _every_month(series) -> strategies.Library:
-    return strategies.library(_source(series), first=None, last=None)
+def _every_month(series) -> runner.Library:
+    return runner.library(_source(series), first=None, last=None)
 
 
 def _unhedged(plans, chosen, size: int) -> pd.DataFrame:
@@ -90,18 +92,17 @@ def test_a_follower_is_traded_on_the_leader_s_return_lag_sessions_earlier():
         cash=np.zeros(4),
         nights=np.ones(4),
     )
-    book = formation.Book(
-        formed_on=formed,
-        traded=traded,
-        tickers=["A", "B"],
-        returns=window,
-        scan=None,
-        vol=np.array([1.0, 1.0]),  # a leader return is already in units of its formation volatility
-        beta=np.zeros(2),
-        beta_universe=np.zeros(2),
-    )
-
-    def held(lag: int, correlation: float, threshold: float) -> strategies.Held:
+    def held(lag: int, correlation: float, threshold: float, leader_vol: float = 1.0) -> strategies.Held:
+        book = formation.Book(
+            formed_on=formed,
+            traded=traded,
+            tickers=["A", "B"],
+            returns=window,
+            scan=None,
+            vol=np.array([leader_vol, 1.0]),  # at 1 a leader return is already in units of its formation volatility
+            beta=np.zeros(2),
+            beta_universe=np.zeros(2),
+        )
         pairs = pd.DataFrame(
             {
                 "rank": [1], "first": ["A"], "second": ["B"], "lag": [lag],
@@ -115,10 +116,12 @@ def test_a_follower_is_traded_on_the_leader_s_return_lag_sessions_earlier():
     assert held(2, -0.8, 1.0).rows[:, 1].tolist() == [-1.0, 1.0, -1.0, 1.0]  # the formation's sign turns the signal
     assert held(3, 0.8, 1.0).rows[:, 1].tolist() == [0.0, 1.0, -1.0, 1.0]  # one session further back: 0, +2, -2, +1.0005
     assert held(2, 0.8, 2.0).rows[:, 1].tolist() == [0.0, 0.0, 0.0, 0.0]  # nothing inside a stricter threshold
+    assert held(2, 0.8, 1.0, leader_vol=2.0).rows[:, 1].tolist() == [0.0] * 4  # a leader that moves twice as much: none clears 1
     assert held(2, 0.8, 1.0).rows[:, 0].tolist() == [0.0] * 4  # the leader itself is never traded
     pair = held(2, 0.8, 1.0).pairs
-    assert list(pair.columns) == [*strategies.PAIR_COLUMNS, "realised"]
+    assert list(pair.columns) == [*strategies.PAIR_COLUMNS, *strategies.EXTRAS["delayed"]]
     assert pair["realised"].iloc[0] == pytest.approx(1.0)
+    assert held(2, -0.8, 1.0).pairs["realised"].iloc[0] == pytest.approx(-1.0)  # counted in the direction the formation found
 
 
 def test_a_planted_lead_lag_pays_and_pays_nothing_when_the_signal_is_a_day_late():
@@ -126,7 +129,7 @@ def test_a_planted_lead_lag_pays_and_pays_nothing_when_the_signal_is_a_day_late(
     picks = chosen.picks("delayed", 5)
     assert {pair for pairs in picks for pair in zip(pairs["first"], pairs["second"])} == PLANTED
 
-    result = strategies.run(chosen, "delayed", n=5, threshold=1.0, execution="close", cost_bps=0.0, hedges=("none",))
+    result = runner.run(chosen, "delayed", n=5, threshold=1.0, execution="close", cost_bps=0.0, hedges=("none",))
     on_time = backtest.measures(result.daily["none"])["excess_year"]
 
     late = []
@@ -142,7 +145,7 @@ def test_a_planted_lead_lag_pays_and_pays_nothing_when_the_signal_is_a_day_late(
 def test_an_inverse_planted_pair_is_traded_against_the_leader_and_counts_as_realised():
     chosen = _every_month(_market())
 
-    result = strategies.run(chosen, "delayed", n=5, threshold=1.0, execution="close", cost_bps=0.0, hedges=("none",))
+    result = runner.run(chosen, "delayed", n=5, threshold=1.0, execution="close", cost_bps=0.0, hedges=("none",))
 
     inverse = result.pairs[result.pairs["second"] == "NFOLL"]
     assert len(inverse) == len(result.books) and (inverse["first"] == "NLEAD").all() and (inverse["lag"] == 2).all()
@@ -161,13 +164,13 @@ def test_an_inverse_planted_pair_is_traded_against_the_leader_and_counts_as_real
 def test_on_prices_with_no_link_between_stocks_the_delayed_strategy_earns_nothing():
     chosen = _every_month(_market(length=1260, noise=101, planted=False))
 
-    result = strategies.run(chosen, "delayed", n=50, threshold=1.0, execution="close", cost_bps=0.0, hedges=("none",))
+    result = runner.run(chosen, "delayed", n=50, threshold=1.0, execution="close", cost_bps=0.0, hedges=("none",))
 
     assert abs(backtest.measures(result.daily["none"])["excess_year"]) < 0.02
 
 
 def test_every_selected_pair_is_listed_with_its_formation_strength_and_what_it_realised():
-    result = strategies.run(
+    result = runner.run(
         _every_month(_market()), "delayed", n=5, threshold=1.0, execution="close", cost_bps=0.0, hedges=("none",)
     )
 
@@ -179,10 +182,10 @@ def test_every_selected_pair_is_listed_with_its_formation_strength_and_what_it_r
 
 
 def test_the_report_shows_every_figure_by_period_and_hedge():
-    series = _market()
+    series = _market(length=330, noise=3)
     series["BIL"] = np.linspace(0.00002, 0.0002, series["BIL"].size)  # a cash rate that drifts, as one does
     chosen = _every_month(series)
-    result = strategies.run(chosen, "delayed", n=4, threshold=1.0, execution="close", cost_bps=10.0)
+    result = runner.run(chosen, "delayed", n=4, threshold=1.0, execution="close", cost_bps=10.0)
 
     text = backtest_report.format_result(result, chosen)
 
@@ -190,8 +193,10 @@ def test_the_report_shows_every_figure_by_period_and_hedge():
         "Delayed pairs: at most 4 pairs a book, threshold 1 sigma, close execution, 10 bps a unit of change",
         "== whole period", "unhedged", "hedged with SPY", "hedged with the equal-weight universe",
         "SPY", "equal-weight universe", "cash (BIL)", "Pairs a month", "realised median", "Limits:",
+        "strongest quarter by rank",
     ):
         assert shown in text, shown
+    assert "stayed inverse" not in text and text.count("above cash, in all, night, day:") == 1  # its own summary; the legend once
     assert "2010-2017" not in text  # a history too short for that period says nothing about it
     # SPY is measured over the run's own sessions, not over the whole history
     spy = backtest.measures(chosen.spy.reindex(result.daily["none"].index))
@@ -224,7 +229,7 @@ def test_the_report_shows_every_figure_by_period_and_hedge():
 
 def test_every_period_of_a_long_run_gets_its_own_figures():
     chosen = _every_month(_market())
-    result = strategies.run(chosen, "delayed", n=4, threshold=1.0, execution="close", cost_bps=10.0)
+    result = runner.run(chosen, "delayed", n=4, threshold=1.0, execution="close", cost_bps=10.0)
 
     # the same run, read as if it had happened from 2016 to 2019, so that three more periods have sessions
     fake = pd.bdate_range("2015-12-31", periods=len(chosen.spy))
@@ -234,8 +239,8 @@ def test_every_period_of_a_long_run_gets_its_own_figures():
         return frame.set_axis(fake[[place[day] for day in frame.index]])
 
     moved = chosen.spy.set_axis(fake)
-    spread = strategies.Library(chosen.source, chosen.books, chosen.months, moved, relabel(chosen.equal_weight), chosen.ranked)
-    long_run = strategies.Result(
+    spread = runner.Library(chosen.source, chosen.books, chosen.months, moved, relabel(chosen.equal_weight), chosen.ranked)
+    long_run = runner.Result(
         result.strategy, result.setting, result.pairs, result.books,
         {hedge: relabel(daily) for hedge, daily in result.daily.items()}, moved,
     )
@@ -256,22 +261,24 @@ def test_every_period_of_a_long_run_gets_its_own_figures():
         assert reference.split()[4] == f"{spy[period]['sharpe']:.2f}" != f"{spy['whole']['sharpe']:.2f}", period
 
 
-def test_a_run_is_written_to_three_files(tmp_path):
-    result = strategies.run(_every_month(_market()), "delayed", n=4, threshold=1.0, execution="close", cost_bps=10.0)
+def test_a_run_is_written_to_three_files():
+    result = runner.run(_every_month(_market(length=330, noise=3)), "delayed", n=4, threshold=1.0, execution="close", cost_bps=10.0)
 
-    paths = backtest_report.write(result, tmp_path / "backtest_delayed")
+    with tempfile.TemporaryDirectory() as folder:
+        paths = backtest_report.write(result, Path(folder) / "backtest_delayed")
+        months = pd.read_csv(paths[1])
+        listed = pd.read_csv(paths[2])
+        measured = pd.read_csv(paths[0])
 
     assert [path.name for path in paths] == [
         "backtest_delayed_measures.csv", "backtest_delayed_months.csv", "backtest_delayed_pairs.csv"
     ]
-    months = pd.read_csv(paths[1])
     assert len(months) == 3 * len(result.books) and set(months["hedge"]) == {"none", "spy", "universe"}
     assert months["pairs"].sum() == 3 * len(result.pairs)
-    listed = pd.read_csv(paths[2])
     assert {"formed_on", "rank", "first", "second", "lag", "strength", "realised"} <= set(listed.columns)
-    assert len(listed) == len(result.pairs)
-    measured = pd.read_csv(paths[0])
+    assert len(listed) == len(result.pairs) and (listed["strategy"] == "delayed").all()
     assert list(measured["period"].unique()) == list(backtest.PERIODS) and len(measured) == 3 * len(backtest.PERIODS)
+    assert (measured["strategy"] == "delayed").all() and (measured["n"] == 4).all() and measured["rule"].isna().all()
 
 
 def test_a_run_is_refused_for_a_setting_that_cannot_be_run(capsys):
@@ -281,6 +288,7 @@ def test_a_run_is_refused_for_a_setting_that_cannot_be_run(capsys):
         (["--start", "yesterday"], "--start must be a month, YYYY-MM, not 'yesterday'"),
         (["--start", "2026-05", "--end", "2025-01"], "--start is after --end"),
         (["--strategy", "all", "--out", "x"], "--out needs one --strategy"),
+        (["--strategy", "delayed", "--rule", "reversal"], "--rule is for --strategy inverse"),
     ):
         assert run_backtest.main(argv) == 2
         assert message in capsys.readouterr().err
@@ -334,9 +342,240 @@ def test_run_backtest_without_a_strategy_runs_what_is_built_and_names_the_rest(f
     assert run_backtest.main([]) == 0
 
     out = capsys.readouterr().out
-    assert "Only the delayed-pair strategy is built so far (--strategy delayed)." in out and "Delayed pairs:" in out
+    assert "The pairs rule is not built yet (--strategy pairs)." in out and "Delayed pairs: at most 25 pairs" in out
+    for rule in ("autocorrelation", "reversal", "continuation"):
+        assert f"Inverse pairs, {rule} rule: at most 25 pairs a book" in out
     assert sorted(path.name for path in frozen.glob("backtest_*.csv")) == [
-        "backtest_delayed_measures.csv", "backtest_delayed_months.csv", "backtest_delayed_pairs.csv"
+        "backtest_delayed_measures.csv", "backtest_delayed_months.csv", "backtest_delayed_pairs.csv",
+        "backtest_inverse_measures.csv", "backtest_inverse_months.csv", "backtest_inverse_pairs.csv",
     ]
     manifest = history.latest_history(frozen)
     assert history.load_history(manifest).close.shape == (480, len(TICKERS) + 2)
+
+
+def test_run_backtest_reports_the_inverse_rules_and_reruns_to_the_same_numbers(frozen, capsys, tmp_path):
+    out = tmp_path / "inverse"
+
+    assert run_backtest.main(["--strategy", "inverse", "--out", str(out)]) == 0
+    first = capsys.readouterr().out
+    files = sorted(tmp_path.glob("inverse_*.csv"))
+    before = [path.read_bytes() for path in files]
+
+    assert first.count("== whole period:") == 3 and first.count("Reported without a verdict") == 2
+    assert "the autocorrelation rule is the headline of the inverse strategy" in first
+    assert run_backtest.main(["--strategy", "inverse", "--out", str(out)]) == 0
+    assert capsys.readouterr().out == first and [path.read_bytes() for path in files] == before
+
+    assert run_backtest.main(["--strategy", "inverse", "--rule", "continuation", "--out", str(out)]) == 0
+
+    one = capsys.readouterr().out
+    assert one.count("== whole period:") == 1 and "Inverse pairs, continuation rule:" in one
+    assert "autocorrelation rule:" not in one.split("Reported without a verdict")[0]
+
+
+def _inverse_market(persistence: float, length: int = 900, noise: int = 11) -> dict:
+    """A pair that moves against each other (REV1 plus half of a relative
+    return, REV2 minus half, each with a little of its own) whose relative
+    return carries over from one session to the next by `persistence`
+    (negative: it reverses), and `noise` stocks with no link, plus SPY and BIL."""
+    shock = gbm_returns(700, length, vol=0.01)
+    relative = np.zeros(length)
+    for t in range(1, length):
+        relative[t] = persistence * relative[t - 1] + shock[t]
+    series = {
+        "REV1": 0.5 * relative + gbm_returns(601, length, vol=0.003),
+        "REV2": -0.5 * relative + gbm_returns(602, length, vol=0.003),
+    }
+    for k in range(noise):
+        series[f"N{k}"] = gbm_returns(300 + k, length, vol=0.01)
+    series["SPY"] = gbm_returns(900, length, vol=0.008)
+    series["BIL"] = np.full(length, 0.0001)
+    return series
+
+
+def _inverse_held(window: np.ndarray, month: np.ndarray, vol, rule: str, threshold: float = 1.0) -> strategies.Held:
+    """What strategy 2 holds in a book built by hand: `window` and `month`
+    are (sessions, 2) returns of stocks A and B over the formation window
+    and the four traded sessions; the pair's formation correlation is -0.5."""
+    formed, traded = pd.Timestamp("2025-06-30"), pd.bdate_range("2025-07-01", periods=4)
+    zeros = backtest.Hedge(np.zeros(4), np.zeros(4), np.zeros(4))
+    book = formation.Book(
+        formed_on=formed,
+        traded=traded,
+        tickers=["A", "B"],
+        returns=pd.DataFrame(window, index=pd.bdate_range(end=formed, periods=len(window))),
+        scan=None,
+        vol=np.array(vol, dtype=float),
+        beta=np.zeros(2),
+        beta_universe=np.zeros(2),
+    )
+    sessions = backtest.Month(
+        days=traded, overnight=np.zeros((4, 2)), intraday=month, spy=zeros, universe=zeros, cash=np.zeros(4), nights=np.ones(4)
+    )
+    pairs = pd.DataFrame(
+        {"rank": [1], "first": ["A"], "second": ["B"], "lag": [0], "strength": [0.5],
+         "correlation": [-0.5], "rank_strength": [-0.5]}
+    )
+    return strategies.inverse(book, sessions, pairs, threshold, rule)
+
+
+def test_an_inverse_pair_is_traded_on_the_relative_return_of_the_session_just_closed():
+    # g, the first stock's return less the second's. The last formation session and the month d_1..d_4
+    # hold +2, -2, +0.5, +3, +2.5: a decision at the close of d_t reads the g of d_t, so the four
+    # decisions see +2, -2, +0.5, +3.
+    alternating = np.where(np.arange(126) % 2, 1.0, -1.0)  # a relative move that reverses every session
+    alternating[-1] = 2.0
+    drifting = 1.0 + 0.5 * np.sin(np.arange(126) / 12.0)  # one that carries over
+    drifting += 2.0 - drifting[-1]
+    month_g = np.array([-2.0, 0.5, 3.0, 2.5])
+
+    def held(window_g: np.ndarray, rule: str, threshold: float = 1.0) -> strategies.Held:
+        def halves(g: np.ndarray) -> np.ndarray:  # A is plus half of g, B minus half
+            return np.column_stack([g / 2, -g / 2])
+
+        return _inverse_held(halves(window_g), halves(month_g), [1.0, 1.0], rule, threshold)
+
+    reversal, continuation = [-1.0, 1.0, 0.0, -1.0], [1.0, -1.0, 0.0, 1.0]
+    for rule, expected in (("reversal", reversal), ("continuation", continuation)):
+        got = held(alternating, rule)
+        assert got.rows[:, 0].tolist() == expected and got.rows[:, 1].tolist() == [-value for value in expected]
+    assert held(alternating, "reversal", threshold=0.0).rows[:, 0].tolist() == [-1.0, 1.0, -1.0, -1.0]  # a g of +0.5 trades, as a short
+    at_the_line = np.full(126, 0.5)
+    at_the_line[-1] = 1.0
+    assert held(at_the_line, "reversal").rows[:, 0].tolist() == [0.0, 1.0, 0.0, -1.0]  # a g of exactly 1 does not trade
+    with pytest.raises(ValueError, match="unknown rule"):
+        held(alternating, "momentum")
+
+    # the autocorrelation rule follows the formation window: reversal where g reversed there, continuation where it carried over
+    undoes, carries = held(alternating, "autocorrelation"), held(drifting, "autocorrelation")
+    assert undoes.rows[:, 0].tolist() == reversal and carries.rows[:, 0].tolist() == continuation
+    assert undoes.pairs["autocorrelation"].iloc[0] < -0.9 and carries.pairs["autocorrelation"].iloc[0] > 0.9
+    assert undoes.pairs["direction"].iloc[0] == "reversal" and carries.pairs["direction"].iloc[0] == "continuation"
+
+    pair = undoes.pairs
+    assert list(pair.columns) == [*strategies.PAIR_COLUMNS, *strategies.EXTRAS["inverse"]]
+    assert pair["realised"].iloc[0] == pytest.approx(1.0)  # A is minus B all month: it stayed inverse, in the formation's direction
+    through = np.concatenate([[2.0], month_g])  # g from the formation close: the month's pairs of sessions
+    assert pair["realised_autocorrelation"].iloc[0] == pytest.approx(np.corrcoef(through[:-1], through[1:])[0, 1])
+
+
+def test_each_leg_of_an_inverse_pair_is_measured_in_its_own_formation_volatility():
+    # A moves twice as much as B over the window. A gains 1.5 where B gains 1.0: in each one's own
+    # volatility 0.75 against 1.0, a relative move of -0.25, although A gained more.
+    window = np.tile([1.5, 1.0], (126, 1))
+    month = np.tile([1.5, 1.0], (4, 1))
+
+    measured = _inverse_held(window, month, vol=[2.0, 1.0], rule="reversal", threshold=0.0)
+    same_size = _inverse_held(window, month, vol=[1.0, 1.0], rule="reversal", threshold=0.0)
+
+    assert measured.rows.tolist() == [[1.0, -1.0]] * 4  # A fell short: reversal is long A, short B
+    assert same_size.rows.tolist() == [[-1.0, 1.0]] * 4  # read at the same size, A gained more
+
+
+@pytest.mark.parametrize("persistence, pays", [(-0.8, "reversal"), (0.8, "continuation")])
+def test_the_rule_that_matches_a_planted_relative_move_pays_and_the_other_one_loses(persistence, pays):
+    chosen = _every_month(_inverse_market(persistence))
+    assert {(pair.first, pair.second) for pairs in chosen.picks("inverse", 1) for pair in pairs.itertuples()} == {("REV1", "REV2")}
+
+    results = runner.rules(chosen, n=1, threshold=0.0, execution="close", cost_bps=0.0, hedges=("none",))
+    above = {rule: backtest.measures(result.daily["none"])["excess_year"] for rule, result in results.items()}
+
+    loses = "continuation" if pays == "reversal" else "reversal"
+    assert above[pays] > 0.10 and above[loses] < -0.10
+    assert above["autocorrelation"] == pytest.approx(above[pays])  # the formation window says which way the move goes
+    headline = results["autocorrelation"].pairs
+    assert (headline["direction"] == pays).all() and (headline["correlation"] < -0.3).all()
+    assert (headline["realised"] > 0.3).all()  # the pair stayed inverse the next month
+
+
+def test_on_prices_with_no_link_between_stocks_no_direction_rule_earns_anything():
+    chosen = _every_month(_market(length=1260, noise=101, planted=False))
+
+    results = runner.rules(chosen, n=50, threshold=1.0, execution="close", cost_bps=0.0, hedges=("none",))
+
+    above = {rule: backtest.measures(result.daily["none"])["excess_year"] for rule, result in results.items()}
+    assert max(abs(value) for value in above.values()) < 0.02
+
+
+def test_the_inverse_report_marks_its_headline_rule_and_prints_the_medians_by_year():
+    chosen = _every_month(_inverse_market(-0.8, length=330, noise=11))
+    results = runner.rules(chosen, n=1, threshold=1.0, execution="close", cost_bps=10.0)
+
+    headline = backtest_report.format_result(results["autocorrelation"], chosen)
+    other = backtest_report.format_result(results["continuation"], chosen)
+
+    assert headline.startswith(
+        "Inverse pairs, autocorrelation rule: at most 1 pairs a book, threshold 1 sigma, close execution, 10 bps"
+    )
+    assert "the autocorrelation rule is the headline of the inverse strategy" in headline
+    assert "Reported without a verdict" not in headline
+    assert other.startswith("Inverse pairs, continuation rule:") and "Reported without a verdict" in other
+    for shown in (
+        "== whole period", "unhedged", "hedged with SPY", "hedged with the equal-weight universe", "SPY",
+        "Pairs a month", "Limits:", "stayed inverse", "under the autocorrelation rule", "by the year they were formed",
+        "had a negative formation correlation",
+    ):
+        assert shown in headline, shown
+    assert "under the autocorrelation rule" not in other and headline.count("above cash, in all, night, day:") == 1
+    assert "strongest quarter by rank" not in headline  # that summary is the delayed strategy's
+    pairs = results["autocorrelation"].pairs
+    block = headline.split("by the year they were formed:")[1]
+    by_year = pairs.groupby(pairs["formed_on"].dt.year)["correlation"]
+    for year, part in by_year:
+        assert str(year) in block and f"{part.median():+.3f}" in block and f"{(part < 0).mean():.0%}" in block, year
+    assert (
+        f"{(pairs['correlation'] < 0).mean():.1%} of the {len(pairs)} selected pairs had a negative formation correlation"
+        in headline
+    )
+    # the figures are the delayed strategy's, hedge by hedge and period by period
+    figures = results["autocorrelation"].measures()
+    unhedged = next(line for line in headline.splitlines() if line.startswith("unhedged "))
+    assert unhedged.split()[1:5] == [
+        f"{figures.loc['none', 'whole']['excess_year']:+.1%}", f"{figures.loc['none', 'whole']['total_year']:+.1%}",
+        f"{figures.loc['none', 'whole']['volatility']:.2f}", f"{figures.loc['none', 'whole']['sharpe']:.2f}",
+    ]
+
+
+def test_the_inverse_report_says_how_many_of_its_pairs_were_indeed_inverse():
+    # Four pairs over two years, two a book. One of those formed in 2010 is the least positive pair of its month,
+    # a negative one being missing; both of those formed in 2011 are negative.
+    pairs = pd.DataFrame(
+        {
+            "formed_on": pd.to_datetime(["2010-01-29", "2010-02-26", "2011-01-31", "2011-02-28"]),
+            "correlation": [-0.31, 0.07, -0.42, -0.55],
+            "realised": [0.2, -0.1, np.nan, 0.3],
+            "autocorrelation": [-0.2, 0.1, 0.3, np.nan],
+            "realised_autocorrelation": [0.1, 0.2, -0.1, 0.4],
+            "direction": ["reversal", "continuation", "continuation", "reversal"],
+        }
+    )
+    result = SimpleNamespace(pairs=pairs, setting={"rule": "autocorrelation", "n": 2})
+
+    lines = backtest_report._inverse_summary(result)
+
+    text = "\n".join(lines)
+    assert (
+        "75.0% of the 4 selected pairs had a negative formation correlation. The others are the least positive pairs: "
+        "in those months fewer than 2 negative pairs could be picked." in text
+    )
+    block = text.split("the median, then the share negative:")[1]
+    assert [line.strip() for line in block.splitlines() if line.strip()] == [
+        "  ".join(f"{year:>7d}" for year in (2010, 2011)).strip(),
+        "  ".join(f"{median:>+7.3f}" for median in (-0.12, -0.485)).strip(),
+        "  ".join(f"{share:>7.0%}" for share in (0.5, 1.0)).strip(),
+    ]
+
+
+def test_the_inverse_rules_stack_in_the_same_files():
+    chosen = _every_month(_inverse_market(-0.8, length=330, noise=11))
+    results = runner.rules(chosen, n=1, threshold=1.0, execution="close", cost_bps=10.0)
+
+    with tempfile.TemporaryDirectory() as folder:
+        paths = backtest_report.write(list(results.values()), Path(folder) / "backtest_inverse")
+        measured, months, listed = (pd.read_csv(path) for path in paths)
+
+    assert list(measured["rule"].unique()) == list(strategies.RULES) and (measured["strategy"] == "inverse").all()
+    assert len(measured) == len(strategies.RULES) * len(backtest.HEDGES) * len(backtest.PERIODS)
+    assert {"strategy", "rule", "direction", "autocorrelation", "realised", "realised_autocorrelation"} <= set(listed.columns)
+    assert list(listed["rule"].unique()) == list(strategies.RULES) and len(listed) == 3 * len(results["reversal"].pairs)
+    assert list(months["rule"].unique()) == list(strategies.RULES) and (months["strategy"] == "inverse").all()

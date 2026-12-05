@@ -4,112 +4,25 @@ pair units on a book's stocks.
 A one-day strategy returns one row a decision: row t is what the book holds
 after the signal taken at the close of d_t, and `backtest.one_day` turns the
 rows into a plan for an execution. Every signal uses prices up to that
-close and nothing later.
+close and nothing later. `runner.py` runs them over the books of a history.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
-from . import backtest, formation, history
+from . import backtest, formation
 
 STRATEGIES = ("delayed", "inverse", "pairs")
+RULES = ("autocorrelation", "reversal", "continuation")  # the inverse strategy's direction rules; the first is the headline
+HEADLINE_RULE = "autocorrelation"
 PAIR_COLUMNS = ["rank", "first", "second", "lag", "strength", "correlation", "rank_strength"]
-
-
-@dataclass
-class Library:
-    """The books of one frozen history, formed once, with their months, so
-    that any number of strategies and settings can run over them."""
-
-    source: history.History
-    books: list[formation.Book]
-    months: list[backtest.Month]
-    spy: pd.DataFrame  # SPY a session: total, cash, excess
-    equal_weight: pd.DataFrame  # the eligible stocks at equal weight, close to close, rebalanced daily
-    ranked: dict = field(default_factory=dict, repr=False)
-
-    def picks(self, mode: str, n: int) -> list[pd.DataFrame]:
-        """Each book's n strongest pairs of a mode, ranked once however many runs ask."""
-        if (mode, n) not in self.ranked:
-            self.ranked[mode, n] = [formation.select(book, mode, n) for book in self.books]
-        return self.ranked[mode, n]
-
-
-def library(
-    source: history.History, first=formation.FIRST_BOOK, last=formation.LAST_BOOK
-) -> Library:
-    """Form every book of the protocol's period; a few seconds for two hundred of them."""
-    books = list(formation.books(source, first, last))
-    months = [backtest.month_of(source, book) for book in books]
-    nothing = np.array([])
-    universe = np.concatenate([month.universe.overnight + month.universe.carried for month in months]) if months else nothing
-    cash = np.concatenate([month.cash for month in months]) if months else nothing
-    days = pd.DatetimeIndex([day for month in months for day in month.days])
-    equal_weight = pd.DataFrame({"cash": cash, "excess": universe}, index=days)
-    equal_weight["total"] = (1.0 + equal_weight["excess"]) * (1.0 + cash) - 1.0
-    return Library(source, books, months, backtest.benchmark(source), equal_weight[["total", "cash", "excess"]])
-
-
-@dataclass
-class Result:
-    """One strategy over a library's books at one setting: what it held,
-    and its daily figures under each hedge."""
-
-    strategy: str
-    setting: dict
-    pairs: pd.DataFrame  # every book's selected pairs, with what each realised
-    books: list[formation.Book]
-    daily: dict[str, pd.DataFrame]  # by hedge
-    spy: pd.DataFrame
-
-    def pairs_a_month(self) -> pd.Series:
-        """How many pairs each book held, by the month-end it was formed on."""
-        formed = [book.formed_on for book in self.books]
-        counts = self.pairs.groupby("formed_on").size() if len(self.pairs) else pd.Series(dtype=int)
-        return pd.Series(counts.reindex(formed, fill_value=0).to_numpy(dtype=int), index=pd.DatetimeIndex(formed))
-
-    def measures(self) -> pd.DataFrame:
-        """Every hedge's figures for every period: a row a hedge and period."""
-        rows = {
-            (hedge, period): backtest.measures(cut, spy=self.spy["excess"])
-            for hedge, daily in self.daily.items()
-            for period, cut in backtest.by_period(daily).items()
-        }
-        return pd.DataFrame(rows).T[list(backtest.MEASURES)]
-
-
-def run(
-    chosen: Library,
-    strategy: str,
-    n: int = 25,
-    threshold: float = 1.0,
-    execution: str = "open",
-    cost_bps: float = backtest.COST_BPS,
-    hedges=backtest.HEDGES,
-    picks: list[pd.DataFrame] | None = None,
-) -> Result:
-    """One strategy at one setting over a library. `picks` replaces the
-    strongest pairs book by book (the random books of the protocol)."""
-    if strategy not in STRATEGIES:
-        raise ValueError(f"unknown strategy: {strategy}")
-    if strategy != "delayed":
-        raise NotImplementedError(f"{strategy}: not built yet")
-    if execution not in backtest.EXECUTIONS:
-        raise ValueError(f"unknown execution: {execution}")
-    selected = chosen.picks(strategy, n) if picks is None else picks
-    held = [
-        delayed(book, month, pairs, threshold)
-        for book, month, pairs in zip(chosen.books, chosen.months, selected)
-    ]
-    plans = [backtest.one_day(each.rows, execution) for each in held]
-    tables = [each.pairs.assign(formed_on=book.formed_on) for each, book in zip(held, chosen.books) if len(each.pairs)]
-    table = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=[*PAIR_COLUMNS, "realised", "formed_on"])
-    books = list(zip(chosen.books, chosen.months, plans))
-    daily = {hedge: backtest.simulate(books, hedge, n, cost_bps) for hedge in hedges}
-    setting = {"n": n, "threshold": threshold, "execution": execution, "cost_bps": cost_bps}
-    return Result(strategy, setting, table, chosen.books, daily, chosen.spy)
+EXTRAS = {  # what each strategy adds to a selected pair's row
+    "delayed": ["realised"],
+    "inverse": ["autocorrelation", "direction", "realised", "realised_autocorrelation"],
+    "pairs": [],
+}
 
 
 @dataclass(frozen=True)
@@ -125,6 +38,12 @@ def history_of(book: formation.Book, month: backtest.Month) -> np.ndarray:
     sessions before the formation close to the end of the trading month."""
     traded = (1.0 + month.overnight) * (1.0 + month.intraday) - 1.0
     return np.vstack([book.returns.to_numpy(dtype=float)[-formation.MAX_LAG :], traded])
+
+
+def _correlation(left: np.ndarray, right: np.ndarray) -> float:
+    """Pearson correlation; NaN, without a warning, when either side never moves."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return float(np.corrcoef(left, right)[0, 1])
 
 
 def delayed(book: formation.Book, month: backtest.Month, pairs: pd.DataFrame, threshold: float) -> Held:
@@ -147,5 +66,54 @@ def delayed(book: formation.Book, month: backtest.Month, pairs: pd.DataFrame, th
         earlier = history[len(history) - sessions - lag : -lag, leader]
         signal = np.sign(pair.correlation) * earlier / book.vol[leader]
         rows[:, follower] = np.where(signal > threshold, 1.0, np.where(signal < -threshold, -1.0, 0.0))
-        realised.append(float(np.sign(pair.correlation) * np.corrcoef(earlier, history[-sessions:, follower])[0, 1]))
+        realised.append(np.sign(pair.correlation) * _correlation(earlier, history[-sessions:, follower]))
     return Held(rows, pairs.assign(realised=realised))
+
+
+def inverse(
+    book: formation.Book, month: backtest.Month, pairs: pd.DataFrame, threshold: float, rule: str = HEADLINE_RULE
+) -> Held:
+    """Strategy 2. g is the first stock's return less the second's, each in
+    units of its formation volatility; a decision taken at a close uses g of
+    the session just closed. Above `threshold` in size, the pair is traded
+    for the next session, one unit long and one short.
+
+    Reversal expects the relative move to undo itself: after a positive g the
+    first stock is short and the second long. Continuation expects it to
+    carry on: the other way. The autocorrelation rule takes, pair by pair,
+    reversal when the lag-1 autocorrelation of g over the formation window
+    is negative and continuation otherwise.
+
+    The pair's row also carries that autocorrelation, the direction the rule
+    took for it, the same-day correlation the next month showed (counted in
+    the direction the formation found, so positive means it stayed inverse)
+    and the lag-1 autocorrelation of g the next month showed."""
+    if rule not in RULES:
+        raise ValueError(f"unknown rule: {rule}")
+    history = history_of(book, month)
+    sessions = len(month.days)
+    place = {ticker: i for i, ticker in enumerate(book.tickers)}
+    window = book.returns.to_numpy(dtype=float)
+    rows = np.zeros((sessions, len(book.tickers)))
+    extra = {name: [] for name in EXTRAS["inverse"]}
+    for pair in pairs.itertuples(index=False):
+        first, second = place[pair.first], place[pair.second]
+        over = history[:, first] / book.vol[first] - history[:, second] / book.vol[second]
+        just_closed = over[len(over) - sessions - 1 : -1]
+        in_window = window[:, first] / book.vol[first] - window[:, second] / book.vol[second]
+        autocorrelation = _correlation(in_window[:-1], in_window[1:])
+        if rule == "autocorrelation":
+            chosen = "reversal" if autocorrelation < 0 else "continuation"
+        else:
+            chosen = rule
+        way = -1.0 if chosen == "reversal" else 1.0
+        with np.errstate(invalid="ignore"):
+            signal = np.where(np.abs(just_closed) > threshold, np.sign(just_closed), 0.0)
+        rows[:, first] = way * signal
+        rows[:, second] = -way * signal
+        through = over[-(sessions + 1) :]  # from the formation close's g: the month's pairs of sessions
+        extra["autocorrelation"].append(autocorrelation)
+        extra["direction"].append(chosen)
+        extra["realised"].append(np.sign(pair.correlation) * _correlation(history[-sessions:, first], history[-sessions:, second]))
+        extra["realised_autocorrelation"].append(_correlation(through[:-1], through[1:]))
+    return Held(rows, pairs.assign(**extra))

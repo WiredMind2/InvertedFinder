@@ -10,7 +10,7 @@ import sys
 
 import pandas as pd
 
-from inverted_finder import backtest_report, config, formation, history, strategies
+from inverted_finder import backtest_report, config, formation, history, runner, strategies
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +47,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--cost-bps", type=float, default=10.0, metavar="BPS", help="cost a unit of change (default 10)"
     )
+    run.add_argument(
+        "--rule",
+        choices=[*strategies.RULES, "all"],
+        default="all",
+        help="the inverse strategy's direction rule: all three, the headline first (default)",
+    )
     run.add_argument("--start", metavar="YYYY-MM", help="first book's formation month (default 2009-12)")
     run.add_argument("--end", metavar="YYYY-MM", help="last book's formation month (default 2026-10)")
     run.add_argument(
@@ -76,23 +82,32 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(_describe(loaded))
-    if args.strategy != "delayed":
-        print("Only the delayed-pair strategy is built so far (--strategy delayed).")
-    chosen = strategies.library(loaded, first, last)
+    wanted = list(strategies.STRATEGIES) if args.strategy == "all" else [args.strategy]
+    for name in wanted:
+        if name == "pairs":
+            print("The pairs rule is not built yet (--strategy pairs).")
+    wanted = [name for name in wanted if name != "pairs"]
+    chosen = runner.library(loaded, first, last)
     if not chosen.books:
         print(f"No book to form between {first} and {last}: the history is too short.")
         return 0
-    result = strategies.run(
-        chosen,
-        "delayed",
-        n=args.top,
-        threshold=args.threshold,
-        execution=args.execution,
-        cost_bps=args.cost_bps,
-    )
-    print()
-    print(backtest_report.format_result(result, chosen))
-    written = backtest_report.write(result, args.out or config.DATA_DIR / "backtest_delayed")
+    setting = {"n": args.top, "threshold": args.threshold, "execution": args.execution, "cost_bps": args.cost_bps}
+    runs = []  # (strategy, its results: the inverse strategy's three rules, or one)
+    for name in wanted:
+        if name == "delayed":
+            runs.append((name, [runner.run(chosen, "delayed", **setting)]))
+        elif args.rule == "all":
+            runs.append((name, list(runner.rules(chosen, **setting).values())))
+        else:
+            runs.append((name, [runner.run(chosen, "inverse", rule=args.rule, **setting)]))
+    for _, results in runs:
+        for result in results:
+            print()
+            print(backtest_report.format_result(result, chosen))
+    written = []
+    for name, results in runs:
+        stem = args.out or config.DATA_DIR / f"backtest_{name}"
+        written += backtest_report.write(results, stem)
     print()
     print(f"Written under {written[0].parent}: " + ", ".join(path.name for path in written))
     return 0
@@ -109,6 +124,8 @@ def _problems(args) -> list[str]:
         problems.append("--cost-bps cannot be negative")
     if args.out and args.strategy == "all":
         problems.append("--out needs one --strategy: the files are named after it")
+    if args.rule != "all" and args.strategy != "inverse":
+        problems.append("--rule is for --strategy inverse")
     months = {}
     for name, value in (("--start", args.start), ("--end", args.end)):
         if value is not None:
