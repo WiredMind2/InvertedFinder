@@ -300,3 +300,54 @@ These are the readings the code implements.
 - **The factor check** is reported under both hedges and judges nothing.
 - **A book without a Sharpe** under one hedge has no verdict: it fails the
   guard.
+
+## Corrected on 2026-12-05, after a review of the code and before the run that is reported
+
+The code was reviewed once the three headline books had been measured and
+the bands had first been run. The review found three slips, none of which a
+verdict depends on and none of which was chosen by a result: one is
+arithmetic, one an inconsistency between two reference frames, one a rule
+the code did not follow. They are corrected here, with their reasons, before
+the run whose figures are reported; figures measured under the old text stay
+labelled with it.
+
+- **The Sharpe's standard error.** "The figures" above gives it as
+  sqrt((1 + S²/2) / years), S the annualised Sharpe. That is the standard
+  error of a Sharpe measured per period, and a year holds 252 periods: with
+  the annualised Sharpe the second term is S²/(2 × 252). Near zero the two
+  agree (about 0.24 over 16.9 years); at the delayed book's -5.40 the
+  interval printed was 3.8 times too wide. No verdict uses the interval. The
+  intervals quoted in US-014 to US-016 were measured under the old text and
+  are reissued in US-017.
+- **The equal-weight universe's reference frame.** Its "above cash" column
+  held its whole return, and its "in all" return had cash compounded on
+  top. It is now measured as SPY is: above cash is the return less that
+  session's cash return, and in all is the return. The "17.2% a year"
+  quoted above was measured through the old frame. The hedge instrument was
+  never affected: it uses the universe's whole return.
+- **A carried pair goes on only as the same pair.** The code compared
+  stocks. A stock of a pair held at a month-end that turned up in a new
+  pair, held the same way, was treated as going on holding, so the old
+  pair's other leg could lose its last night, or the new pair's other leg
+  be paid a night before it was bought. "A pair not selected again" is
+  closed where the next book starts, whatever its stocks do next. The cost
+  was right either way. How often it happened on this history, and what it
+  moved, is in US-017.
+- **A pair with a leg the next book cannot trade** is closed whole, both
+  legs, at that book's first point and without its night: the rule holds
+  pairs, not stocks. It did not happen on this history.
+- **The hedge over a position's last night**, the one closed where the next
+  book starts, is sized with the next book's betas, those of the hedge held
+  from then on. The difference is second order.
+- **Books without a Sharpe**, a random book that never traded under a
+  hedge, are left out of their band; the report says how many.
+- **Each band's turnover** is reported beside the headline's. A random book
+  of the inverse strategy holds mostly pairs that move together, crosses its
+  threshold less often and so trades less than the headline: its band
+  measures how much a book trades as much as how well the pairs were chosen.
+- **Two readings that stand, printed with the results.** The delayed
+  strategy holds one leg of each pair, so a pair fully on costs 2 units of
+  change a session against 4 for the other two strategies, and its returns
+  are on half their gross exposure. A position earns its whole return while
+  cash is earned on the whole capital: there is no financing term on a net
+  position, a bias of the net exposure times the cash rate.
