@@ -203,3 +203,39 @@ equal-weight universe's: 17.2% a year with a volatility of 17.6%.
   wealth including cash. SPY's return above cash on a session is its return
   less that session's cash return; a book's is its profit and loss on its
   capital.
+
+## The readings of the pairs rule, fixed on 2026-12-05 before its first return
+
+Strategy 3's rule was written after the returns of strategies 1 and 2 had
+been measured and before strategy 3's own had been computed on the history.
+Its paragraph above left room for more than one reading. These are the
+readings the code implements; none of them was chosen by a result.
+
+- **The spread.** Each stock's closes over the formation window, the 126
+  that end at the month-end, are divided by their own mean. The spread is
+  the first stock's less the second's, so its mean over the window is zero;
+  sigma is its sample standard deviation there, the measure used for a
+  stock's formation volatility.
+- **When it trades.** A pair opens only beyond the entry level, not at it,
+  as the thresholds of strategies 1 and 2 are strict. It closes when the
+  spread is back at zero from the side it opened from. A spread beyond the
+  other entry level at that same close reopens the pair there.
+- **Every close is read once.** A book reads the closes from its formation
+  close to the close before its last session, and hands on what it holds.
+  The next book reads that last close as its own formation close, on its
+  own window: the rule closes the position there or lets it go on.
+- **A pair not selected again** is closed where the next book's plan starts:
+  at that close under "close"; at the next open under "open", its last
+  night earned.
+- **One unit a leg, every session.** A position keeps its units for as long
+  as it is held, and each session earns that session's return on them. A
+  holding therefore earns the sum of its sessions' returns, not what the
+  same shares bought at entry and sold at exit would return: the two differ
+  by the cross-terms of daily returns, a second-order amount. Strategies 1
+  and 2 hold one session, where the question does not arise. A session a
+  position sleeps into is paid on what the night made it worth, under both
+  executions.
+- **A stock the next book cannot trade**, no longer in its universe, is
+  closed at that book's first point without its night.
+- **The end of the data.** A position still held is charged its exit and
+  earns nothing after the last close.
