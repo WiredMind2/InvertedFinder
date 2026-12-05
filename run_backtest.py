@@ -8,7 +8,9 @@ that every run reads that file.
 import argparse
 import sys
 
-from inverted_finder import history
+import pandas as pd
+
+from inverted_finder import backtest_report, config, formation, history, strategies
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -24,11 +26,40 @@ def build_parser() -> argparse.ArgumentParser:
         "--history", metavar="FILE", help="a frozen history (its .json manifest or its .csv.gz file); "
         "default: the newest in data/"
     )
+    run = parser.add_argument_group("the run")
+    run.add_argument(
+        "--strategy",
+        choices=[*strategies.STRATEGIES, "all"],
+        default="all",
+        help="delayed, inverse, pairs, or all of them (default)",
+    )
+    run.add_argument("--top", type=int, default=25, metavar="N", help="pairs a book at most (default 25)")
+    run.add_argument(
+        "--threshold",
+        type=float,
+        default=1.0,
+        metavar="SIGMA",
+        help="signal threshold for the delayed and inverse strategies (default 1)",
+    )
+    run.add_argument(
+        "--execution", choices=["close", "open"], default="open", help="default: open, the protocol's headline"
+    )
+    run.add_argument(
+        "--cost-bps", type=float, default=10.0, metavar="BPS", help="cost a unit of change (default 10)"
+    )
+    run.add_argument("--start", metavar="YYYY-MM", help="first book's formation month (default 2009-12)")
+    run.add_argument("--end", metavar="YYYY-MM", help="last book's formation month (default 2026-10)")
+    run.add_argument(
+        "--out", metavar="STEM", help="stem of the CSV files under data/ (default data/backtest_<strategy>)"
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    for message in _problems(args):
+        return _usage(message)
+    first, last = args.start or formation.FIRST_BOOK, args.end or formation.LAST_BOOK
     try:
         if args.download:
             path, missing = history.freeze_history()
@@ -40,12 +71,59 @@ def main(argv: list[str] | None = None) -> int:
             print("No frozen history in data/: downloading one now (--download takes a fresh one later).")
             path, missing = history.freeze_history()
             _warn_missing(missing)
-        print(_describe(history.load_history(path)))
+        loaded = history.load_history(path)
     except history.HistoryError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    print("Nothing to run yet: the strategies are built one story at a time.")
+    print(_describe(loaded))
+    if args.strategy != "delayed":
+        print("Only the delayed-pair strategy is built so far (--strategy delayed).")
+    chosen = strategies.library(loaded, first, last)
+    if not chosen.books:
+        print(f"No book to form between {first} and {last}: the history is too short.")
+        return 0
+    result = strategies.run(
+        chosen,
+        "delayed",
+        n=args.top,
+        threshold=args.threshold,
+        execution=args.execution,
+        cost_bps=args.cost_bps,
+    )
+    print()
+    print(backtest_report.format_result(result, chosen))
+    written = backtest_report.write(result, args.out or config.DATA_DIR / "backtest_delayed")
+    print()
+    print(f"Written under {written[0].parent}: " + ", ".join(path.name for path in written))
     return 0
+
+
+def _problems(args) -> list[str]:
+    """Why the settings cannot run, checked before anything is loaded or downloaded."""
+    problems = []
+    if args.top < 1:
+        problems.append("--top must be at least 1")
+    if args.threshold < 0:
+        problems.append("--threshold cannot be negative")
+    if args.cost_bps < 0:
+        problems.append("--cost-bps cannot be negative")
+    if args.out and args.strategy == "all":
+        problems.append("--out needs one --strategy: the files are named after it")
+    months = {}
+    for name, value in (("--start", args.start), ("--end", args.end)):
+        if value is not None:
+            try:
+                months[name] = pd.Period(value, freq="M")
+            except ValueError:
+                problems.append(f"{name} must be a month, YYYY-MM, not {value!r}")
+    if "--start" in months and "--end" in months and months["--start"] > months["--end"]:
+        problems.append("--start is after --end")
+    return problems
+
+
+def _usage(message: str) -> int:
+    print(f"error: {message}", file=sys.stderr)
+    return 2
 
 
 def _describe(loaded: history.History) -> str:

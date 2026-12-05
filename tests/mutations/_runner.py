@@ -14,15 +14,22 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 
-def failures(test_module) -> list[str]:
-    """The names of the test module's tests that fail or raise."""
+def tests_of(test_module) -> tuple[list, list]:
+    """The module's tests that take no argument, and those that need pytest's fixtures."""
+    tests = [(name, test) for name, test in inspect.getmembers(test_module, inspect.isfunction) if name.startswith("test_")]
+    plain = [test for name, test in tests if not inspect.signature(test).parameters]
+    with_fixtures = [name for name, test in tests if inspect.signature(test).parameters]
+    return plain, with_fixtures
+
+
+def failures(plain: list) -> list[str]:
+    """The names of the tests that fail or raise."""
     failed = []
-    for name, test in inspect.getmembers(test_module, inspect.isfunction):
-        if name.startswith("test_"):
-            try:
-                test()
-            except Exception:  # noqa: BLE001 - any failure is what we look for
-                failed.append(name)
+    for test in plain:
+        try:
+            test()
+        except Exception:  # noqa: BLE001 - any failure is what we look for
+            failed.append(test.__name__)
     return failed
 
 
@@ -37,10 +44,14 @@ def load(source: str, path: Path, package: str) -> types.ModuleType:
 
 def check(test_module, attribute: str, breaks: dict[str, tuple[str, str]], path: Path, package: str) -> int:
     """Replace one line of the module behind `test_module.attribute` at a
-    time and run its tests. Returns the number of breaks no test noticed."""
+    time and run the test module's tests that need no fixture. Returns the
+    number of breaks no test noticed."""
     original = getattr(test_module, attribute)
     source = path.read_text(encoding="utf-8")
-    intact = failures(test_module)
+    plain, with_fixtures = tests_of(test_module)
+    if with_fixtures:
+        print(f"{len(with_fixtures)} test(s) need pytest's fixtures and are left to it: {with_fixtures}")
+    intact = failures(plain)
     if intact:
         print(f"the module as it stands fails {len(intact)} test(s): {intact}")
         return len(breaks)
@@ -51,7 +62,7 @@ def check(test_module, attribute: str, breaks: dict[str, tuple[str, str]], path:
             unnoticed.append(label)
             continue
         setattr(test_module, attribute, load(source.replace(old, new), path, package))
-        failed = failures(test_module)
+        failed = failures(plain)
         setattr(test_module, attribute, original)
         if failed:
             print(f"caught    {label} ({failed[0]})")

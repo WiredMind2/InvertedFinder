@@ -32,6 +32,7 @@ FIGURES = (
     "cost",
     "borrow",
     "turnover",
+    "hedge_turnover",
     "gross_exposure",
     "net_exposure",
     "hedge_units",
@@ -170,6 +171,8 @@ def run_book(
             cost += HEDGE_COST_BPS / 1e4 * abs(units - held.hedge)
         figure["cost"][_session(point)] += cost * scale
         figure["turnover"][_session(point)] += change * scale
+        if betas is not None:
+            figure["hedge_turnover"][_session(point)] += abs(units - held.hedge) * scale
         held.stocks, held.hedge = weights, units
 
     for start, end, row in plan.intervals:
@@ -214,6 +217,7 @@ def simulate(
     stocks = held.stocks.abs().sum()
     daily.iloc[-1, daily.columns.get_loc("cost")] += (cost_bps / 1e4 * stocks + HEDGE_COST_BPS / 1e4 * abs(held.hedge)) * scale
     daily.iloc[-1, daily.columns.get_loc("turnover")] += stocks * scale
+    daily.iloc[-1, daily.columns.get_loc("hedge_turnover")] += abs(held.hedge) * scale
     daily["gross"] = daily["overnight"] + daily["intraday"]
     daily["hedge"] = daily["hedge_overnight"] + daily["hedge_intraday"]
     daily["excess"] = daily["gross"] + daily["hedge"] - daily["cost"] - daily["borrow"]
@@ -269,6 +273,13 @@ def measures(daily: pd.DataFrame, spy: pd.Series | None = None) -> dict[str, flo
     def averaged(name: str) -> float:  # what the book held, on an average session
         return float(daily[name].mean()) if name in daily else float("nan")
 
+    def break_even() -> float:  # the cost a unit of stock-position change that would leave nothing above cash
+        columns = {"gross", "hedge", "borrow", "turnover", "hedge_turnover"}
+        if not columns <= set(daily.columns) or daily["turnover"].sum() <= 0.0:
+            return float("nan")
+        earned = daily["gross"] + daily["hedge"] - daily["borrow"] - HEDGE_COST_BPS / 1e4 * daily["hedge_turnover"]
+        return float(1e4 * earned.sum() / daily["turnover"].sum())
+
     with np.errstate(invalid="ignore", divide="ignore"):
         result = {
             "days": count,
@@ -287,6 +298,9 @@ def measures(daily: pd.DataFrame, spy: pd.Series | None = None) -> dict[str, flo
             "cost_year": summed("cost"),
             "borrow_year": summed("borrow"),
             "turnover_year": summed("turnover"),
+            "overnight_year": summed("overnight"),
+            "intraday_year": summed("intraday"),
+            "breakeven_bps": break_even(),
             "gross_exposure": averaged("gross_exposure"),
             "net_exposure": averaged("net_exposure"),
             "hedge_units": averaged("hedge_units"),
@@ -318,6 +332,9 @@ MEASURES = (
     "cost_year",
     "borrow_year",
     "turnover_year",
+    "overnight_year",
+    "intraday_year",
+    "breakeven_bps",
     "gross_exposure",
     "net_exposure",
     "hedge_units",

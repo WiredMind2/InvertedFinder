@@ -148,7 +148,7 @@ def test_run_backtest_downloads_a_history_when_none_is_frozen(data_dir, monkeypa
 
     out, _ = capsys.readouterr()
     assert out.startswith("No frozen history in data/: downloading one now")
-    assert "Nothing to run yet" in out
+    assert "No book to form between 2009-12 and 2026-10: the history is too short." in out
     assert history.latest_history(data_dir) is not None
 
 

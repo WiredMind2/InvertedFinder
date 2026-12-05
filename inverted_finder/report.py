@@ -287,13 +287,13 @@ def _replace(path: Path, write) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _render(headers: list[str], rows: list[list[str]], legend: str) -> str:
+def _render(headers: list[str], rows: list[list[str]], legend: str, left=frozenset(_TICKER_COLUMNS)) -> str:
     widths = [max(len(h), *(len(row[c]) for row in rows)) for c, h in enumerate(headers)]
     lines = [
-        _justify(headers, widths),
+        _justify(headers, widths, left),
         "  ".join("-" * width for width in widths),
     ]
-    lines.extend(_justify(row, widths) for row in rows)
+    lines.extend(_justify(row, widths, left) for row in rows)
     lines.append("")
     lines.append(legend)
     return "\n".join(lines)
@@ -320,9 +320,9 @@ def _prior_window(ranking) -> str:
     )
 
 
-def _justify(fields: list[str], widths: list[int]) -> str:
+def _justify(fields: list[str], widths: list[int], left=frozenset(_TICKER_COLUMNS)) -> str:
     return "  ".join(
-        field.ljust(width) if column in _TICKER_COLUMNS else field.rjust(width)
+        field.ljust(width) if column in left else field.rjust(width)
         for column, (field, width) in enumerate(zip(fields, widths))
     )
 

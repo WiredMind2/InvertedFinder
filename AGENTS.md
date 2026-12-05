@@ -93,6 +93,19 @@ statistics over a lookback window, and print the table / write a CSV.
   `python tests/mutations/backtest_mutations.py` rewrite one line of the
   module at a time and exit 1 if no test notices a break. After changing
   either module run the one for it; a new rule needs its line in that list.
+  The same goes for `strategies.py` and `backtest_report.py`.
+- A strategy (`inverted_finder/strategies.py`) returns, for one book, one
+  row a decision in pair units: row t is what the book holds after the
+  signal at the close of d_t, and `backtest.one_day` turns the rows into a
+  plan. `strategies.library(source)` forms the books once;
+  `strategies.run(library, strategy, ...)` runs one setting over them under
+  the three hedges at once. A new strategy needs a hand-built case for the
+  day its signal answers, a planted link that pays and stops paying when
+  the signal is a day late, a market without links that earns nothing, and
+  its lines in `tests/mutations/strategies_mutations.py`. The report's
+  reference rows (SPY, the equal-weight universe, cash) are measured over
+  the run's own sessions, not over the whole history: the first report
+  showed SPY from 2007 in a table headed 2010 (2026-12-04).
 - Yahoo: daily bars via yfinance with `auto_adjust=True`, so `Close` is
   split/dividend-adjusted. yfinance logs per-symbol failures instead of
   raising them: a symbol Yahoo does not know comes back as an all-NaN or
