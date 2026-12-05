@@ -338,16 +338,21 @@ def test_run_backtest_reports_the_delayed_strategy_and_reruns_to_the_same_number
     assert [path.read_bytes() for path in files] == before
 
 
-def test_run_backtest_without_a_strategy_runs_what_is_built_and_names_the_rest(frozen, capsys):
+def test_run_backtest_without_a_strategy_runs_every_strategy(frozen, capsys):
     assert run_backtest.main([]) == 0
 
     out = capsys.readouterr().out
-    assert "The pairs rule is not built yet (--strategy pairs)." in out and "Delayed pairs: at most 25 pairs" in out
+    assert "Delayed pairs: at most 25 pairs a book, threshold 1 sigma" in out
+    assert (
+        "The pairs rule: at most 25 pairs a book, entries beyond 2 formation standard deviations of the spread, "
+        "pairs above a 0.9 correlation left out, open execution, 10 bps a unit of change" in out
+    )
     for rule in ("autocorrelation", "reversal", "continuation"):
         assert f"Inverse pairs, {rule} rule: at most 25 pairs a book" in out
     assert sorted(path.name for path in frozen.glob("backtest_*.csv")) == [
         "backtest_delayed_measures.csv", "backtest_delayed_months.csv", "backtest_delayed_pairs.csv",
         "backtest_inverse_measures.csv", "backtest_inverse_months.csv", "backtest_inverse_pairs.csv",
+        "backtest_pairs_measures.csv", "backtest_pairs_months.csv", "backtest_pairs_pairs.csv",
     ]
     manifest = history.latest_history(frozen)
     assert history.load_history(manifest).close.shape == (480, len(TICKERS) + 2)
@@ -371,6 +376,28 @@ def test_run_backtest_reports_the_inverse_rules_and_reruns_to_the_same_numbers(f
     one = capsys.readouterr().out
     assert one.count("== whole period:") == 1 and "Inverse pairs, continuation rule:" in one
     assert "autocorrelation rule:" not in one.split("Reported without a verdict")[0]
+
+
+def test_run_backtest_reports_the_pairs_rule_and_reruns_to_the_same_numbers(frozen, capsys, tmp_path):
+    out = tmp_path / "pairs"
+
+    assert run_backtest.main(["--strategy", "pairs", "--out", str(out)]) == 0
+    first = capsys.readouterr().out
+    files = sorted(tmp_path.glob("pairs_*.csv"))
+    before = [path.read_bytes() for path in files]
+
+    assert first.count("== whole period:") == 1 and "Reported without a verdict" not in first
+    assert (
+        "The pairs rule: at most 25 pairs a book, entries beyond 2 formation standard deviations of the spread, "
+        "pairs above a 0.9 correlation left out, open execution, 10 bps a unit of change" in first
+    )
+    assert "What the rule did:" in first
+    assert pd.read_csv(out.parent / "pairs_months.csv")["cost"].sum() > 0.0  # it did trade
+    assert run_backtest.main(["--strategy", "pairs", "--out", str(out)]) == 0
+    assert capsys.readouterr().out == first and [path.read_bytes() for path in files] == before
+
+    assert run_backtest.main(["--strategy", "pairs", "--threshold", "1", "--out", str(out)]) == 0
+    assert "entries beyond 1 formation standard deviations of the spread" in capsys.readouterr().out
 
 
 def _inverse_market(persistence: float, length: int = 900, noise: int = 11) -> dict:

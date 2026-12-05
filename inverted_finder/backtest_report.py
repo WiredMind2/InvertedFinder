@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import backtest, report, strategies
+from . import backtest, formation, report, strategies
 
 TITLE = {"delayed": "Delayed pairs", "inverse": "Inverse pairs", "pairs": "The pairs rule"}
 ROWS = (("none", "unhedged"), ("spy", "hedged with SPY"), ("universe", "hedged with the equal-weight universe"))
@@ -87,8 +87,14 @@ def format_result(result, chosen) -> str:
     setting = result.setting
     rule = setting.get("rule")
     named = f"{TITLE[result.strategy]}{', ' + rule + ' rule' if rule else ''}"
+    signal = (
+        f"entries beyond {setting['threshold']:g} formation standard deviations of the spread, pairs above a "
+        f"{formation.SAME_ISSUER:g} correlation left out"
+        if result.strategy == "pairs"
+        else f"threshold {setting['threshold']:g} sigma"
+    )
     lines = [
-        f"{named}: at most {setting['n']} pairs a book, threshold {setting['threshold']:g} sigma, "
+        f"{named}: at most {setting['n']} pairs a book, {signal}, "
         f"{setting['execution']} execution, {setting['cost_bps']:g} bps a unit of change",
         f"History {chosen.source.path.name}, frozen {chosen.source.frozen_on}: {len(result.books)} books. "
         "Protocol: docs/backtest-protocol.md",
@@ -114,7 +120,8 @@ def format_result(result, chosen) -> str:
         f"(formed {counts.idxmin():%Y-%m-%d}), most {int(counts.max())}"
     )
     if len(result.pairs):
-        lines.extend(_delayed_summary(result) if result.strategy == "delayed" else _inverse_summary(result))
+        summary = {"delayed": _delayed_summary, "inverse": _inverse_summary, "pairs": _pairs_summary}[result.strategy]
+        lines.extend(summary(result))
     lines.extend(["", "Limits: " + LIMITS])
     return "\n".join(lines)
 
@@ -185,6 +192,38 @@ def _inverse_summary(result) -> list[str]:
         lines.append("  " + "  ".join(f"{by_year['correlation'].median()[year]:>+7.3f}" for year in chunk))
         lines.append("  " + "  ".join(f"{(by_year.get_group(year)['correlation'] < 0).mean():>7.0%}" for year in chunk))
     return lines
+
+
+def _pairs_summary(result) -> list[str]:
+    """The same-day link kept or not, and what the rule did: its entries, the
+    sessions it held, and what became of the positions held at a month-end."""
+    pairs = result.pairs
+    known = pairs.dropna(subset=["realised"])
+    by_book = pairs.groupby("formed_on")
+    selected = by_book.size()
+    pair_sessions = sum(len(book.traded) * int(selected.get(book.formed_on, 0)) for book in result.books)
+    chosen = {formed: set(zip(part["first"], part["second"])) for formed, part in by_book}
+    order = sorted(chosen)
+    later = dict(zip(order[:-1], order[1:]))
+    held_now = pairs[pairs["at_end"] == "open"]
+    rows = list(held_now.itertuples())
+    again = [row.formed_on in later and (row.first, row.second) in chosen[later[row.formed_on]] for row in rows]
+    went_on, shut = sum(again), sum(row.formed_on in later for row in rows) - sum(again)
+    at_end = pairs["at_end"]
+    return [
+        "",
+        "Formation correlation against the correlation the next month showed on the day:",
+        f"  {len(known)} pairs: formation median {known['correlation'].median():.3f}, realised median "
+        f"{known['realised'].median():+.3f}; realised above 0.2 for {(known['realised'] > 0.2).mean():.0%} "
+        f"of the pairs, below -0.2 for {(known['realised'] < -0.2).mean():.0%}",
+        "",
+        "What the rule did:",
+        f"  {int(pairs['entries'].sum())} entries in {len(pairs)} pair-months; a position held on "
+        f"{pairs['sessions'].sum() / pair_sessions:.0%} of the pair-sessions",
+        f"  held at the last close of their book: {(at_end == 'open').mean():.0%} of the pair-months",
+        f"  of those: carried into the next book, the pair selected again: {went_on}; closed where the next "
+        f"book starts, not selected again: {shut}; still held when the data ended: {len(held_now) - went_on - shut}",
+    ]
 
 
 def write(results, stem) -> list[Path]:

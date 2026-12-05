@@ -24,8 +24,8 @@ result, writes a CSV and leaves the files a local web page can browse.
 | [US-013](items/US-013.md) | A book's results measured like a fund's, next to the S&P 500 | 5 | Done |
 | [US-014](items/US-014.md) | The delayed-pair strategy backtested month by month | 5 | Done |
 | [US-015](items/US-015.md) | The inverse-pair strategy backtested month by month | 5 | Done |
-| [US-016](items/US-016.md) | The pairs rule backtested as a yardstick | 5 | In progress |
-| [US-017](items/US-017.md) | A verdict on whether the strategies beat the S&P 500 | 8 | Ready |
+| [US-016](items/US-016.md) | The pairs rule backtested as a yardstick | 5 | Done |
+| [US-017](items/US-017.md) | A verdict on whether the strategies beat the S&P 500 | 8 | In progress |
 
 The backtests (US-011 to US-017) follow [docs/backtest-protocol.md](../backtest-protocol.md),
 which was committed before any strategy return was computed and holds the

@@ -7,7 +7,7 @@ rows into a plan for an execution. Every signal uses prices up to that
 close and nothing later. `runner.py` runs them over the books of a history.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -17,11 +17,12 @@ from . import backtest, formation
 STRATEGIES = ("delayed", "inverse", "pairs")
 RULES = ("autocorrelation", "reversal", "continuation")  # the inverse strategy's direction rules; the first is the headline
 HEADLINE_RULE = "autocorrelation"
+ENTRY = {"delayed": 1.0, "inverse": 1.0, "pairs": 2.0}  # sigma a signal must pass: a threshold for the one-day strategies, an entry for the pairs rule
 PAIR_COLUMNS = ["rank", "first", "second", "lag", "strength", "correlation", "rank_strength"]
 EXTRAS = {  # what each strategy adds to a selected pair's row
     "delayed": ["realised"],
     "inverse": ["autocorrelation", "direction", "realised", "realised_autocorrelation"],
-    "pairs": [],
+    "pairs": ["realised", "entries", "exits", "sessions", "at_end"],
 }
 
 
@@ -31,6 +32,7 @@ class Held:
 
     rows: np.ndarray  # (sessions, stocks) in pair units; row t is held after the close of d_t
     pairs: pd.DataFrame  # the selected pairs, with what they realised
+    carried: dict = field(default_factory=dict)  # pairs rule: (first, second) -> units held at the book's last close, for the next book
 
 
 def history_of(book: formation.Book, month: backtest.Month) -> np.ndarray:
@@ -117,3 +119,132 @@ def inverse(
         extra["realised"].append(np.sign(pair.correlation) * _correlation(history[-sessions:, first], history[-sessions:, second]))
         extra["realised_autocorrelation"].append(_correlation(through[:-1], through[1:]))
     return Held(rows, pairs.assign(**extra))
+
+
+def _after(state: float, read: float, entry: float) -> float:
+    """The pairs rule at one close: beyond `entry` sigmas, not at it. A
+    spread that cannot be read (no variation in its window) changes nothing."""
+    if (state > 0.0 and read >= 0.0) or (state < 0.0 and read <= 0.0):
+        state = 0.0  # back through its mean
+    if state == 0.0:
+        if read < -entry:
+            return 1.0  # the first stock is the lower one: long it, short the second
+        if read > entry:
+            return -1.0
+    return state
+
+
+def pairs_rule(
+    book: formation.Book, month: backtest.Month, pairs: pd.DataFrame, entry: float, before: Held | None = None
+) -> Held:
+    """Strategy 3. A pair's spread is the first stock's close less the
+    second's, each divided by its own mean close over the formation window;
+    its mean over the window is zero, and `sigma` is its sample standard
+    deviation there. Read at every close from the formation close on: beyond
+    `entry` sigmas the pair is opened long the lower stock and short the
+    higher, and it is closed when the spread comes back through zero. A
+    spread that crosses to the other side at the same close reopens the
+    pair there.
+
+    Every close is read once. A book reads from its formation close to the
+    close before its last session and hands on what it then holds
+    (`carried`, in units of the pair); the next book reads that last close
+    as its own formation close. `before` is the book before: a pair selected
+    again goes on holding what it held, and one that is not is closed where
+    this book's plan starts.
+
+    A pair's row also carries the same-day correlation the next month showed,
+    how many times the rule opened it and closed it, over how many sessions
+    it held it, and whether it was held at the book's last close."""
+    if entry < 0:
+        raise ValueError("the entry cannot be below zero")
+    traded = (1.0 + month.overnight) * (1.0 + month.intraday) - 1.0
+    history = np.vstack([book.returns.to_numpy(dtype=float), traded])
+    sessions = len(month.days)
+    place = {ticker: i for i, ticker in enumerate(book.tickers)}
+    closes = np.cumprod(1.0 + history, axis=0)  # the window's closes, then d_1..d_T; the last of the window is d_0
+    window = len(book.returns)
+    rows = np.zeros((sessions, len(book.tickers)))
+    held = {}  # what this book hands on: only pairs it still holds
+    earlier = {} if before is None else before.carried
+    extra = {name: [] for name in EXTRAS["pairs"]}
+    for pair in pairs.itertuples(index=False):
+        first, second = place[pair.first], place[pair.second]
+        key = (pair.first, pair.second)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            spread = closes[:, first] / closes[:window, first].mean() - closes[:, second] / closes[:window, second].mean()
+            z = spread / spread[:window].std(ddof=1)
+        state, entries, exits = earlier.get(key, 0.0), 0, 0
+        for t in range(sessions):  # the formation close, then the closes of d_1..d_(T-1)
+            was, state = state, _after(state, z[window - 1 + t], entry)
+            entries += was == 0.0 and state != 0.0
+            exits += was != 0.0 and state == 0.0
+            rows[t, first], rows[t, second] = state, -state
+        if state != 0.0:
+            held[key] = state
+        extra["realised"].append(_correlation(history[-sessions:, first], history[-sessions:, second]))
+        extra["entries"].append(entries)
+        extra["exits"].append(exits)
+        extra["sessions"].append(int((rows[:, first] != 0.0).sum()))
+        extra["at_end"].append("open" if key in held else "closed")
+    return Held(rows, pairs.assign(**extra), held)
+
+
+def pairs_plan(book: formation.Book, month: backtest.Month, held: Held, before: Held | None, execution: str) -> backtest.Plan:
+    """The plan of the pairs rule in one book. Under "close" a position
+    decided at a close is held from it. Under "open" it is entered at the
+    next open and held open to open until the day after its exit signal, in
+    one interval a pair for as long as it holds, so that a day slept into is
+    paid on what the night made the position worth. What the book before
+    still held is closed at the first open unless this book holds on with
+    the same units: then its last night is the start of that holding, and
+    otherwise it earns that night alone. A stock this book cannot trade is
+    closed there without its night: a stock that stops trading earns nothing
+    after."""
+    sessions = len(month.days)
+    plan = backtest.Plan()
+    if execution == "close":
+        for t, row in enumerate(held.rows):
+            plan.events.append(((t, backtest.CLOSE), row))
+            plan.intervals.append(((t, backtest.CLOSE), (t + 1, backtest.CLOSE), row))
+        return plan
+    place = {ticker: i for i, ticker in enumerate(book.tickers)}
+    carried = np.zeros(len(book.tickers))
+    for (first, second), way in ({} if before is None else before.carried).items():
+        if first in place and second in place:
+            carried[place[first]] += way
+            carried[place[second]] -= way
+    kept = np.where(held.rows[0] == carried, carried, 0.0)  # held over the night from the formation close, and on
+    if (carried - kept).any():
+        plan.intervals.append(((0, backtest.CLOSE), (1, backtest.OPEN), carried - kept))
+    for t, row in enumerate(held.rows):
+        plan.events.append(((t + 1, backtest.OPEN), row))
+    for pair in held.pairs.itertuples(index=False):
+        first, second = place[pair.first], place[pair.second]
+        state, t = held.rows[:, first], 0
+        while t < sessions:
+            if state[t] == 0.0:
+                t += 1
+                continue
+            stop = t
+            while stop + 1 < sessions and state[stop + 1] == state[t]:
+                stop += 1
+            row = np.zeros(len(book.tickers))
+            row[first], row[second] = state[t], -state[t]
+            start = (0, backtest.CLOSE) if t == 0 and kept[first] != 0.0 else (t + 1, backtest.OPEN)
+            end = (stop + 2, backtest.OPEN) if stop + 1 < sessions else (sessions, backtest.CLOSE)
+            plan.intervals.append((start, end, row))
+            t = stop + 1
+    return plan
+
+
+def pairs_books(books, months, picks, entry: float, execution: str) -> tuple[list[Held], list[backtest.Plan]]:
+    """The pairs rule over consecutive books, each told what the one before
+    still held: what every book held, and its plan."""
+    before, held, plans = None, [], []
+    for book, month, pairs in zip(books, months, picks):
+        current = pairs_rule(book, month, pairs, entry, before)
+        held.append(current)
+        plans.append(pairs_plan(book, month, current, before, execution))
+        before = current
+    return held, plans

@@ -37,9 +37,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--threshold",
         type=float,
-        default=1.0,
+        default=None,
         metavar="SIGMA",
-        help="signal threshold for the delayed and inverse strategies (default 1)",
+        help="sigma a signal must pass: the threshold of the delayed and inverse strategies (default 1), "
+        "the entry of the pairs rule (default 2)",
     )
     run.add_argument(
         "--execution", choices=["close", "open"], default="open", help="default: open, the protocol's headline"
@@ -83,10 +84,6 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(_describe(loaded))
     wanted = list(strategies.STRATEGIES) if args.strategy == "all" else [args.strategy]
-    for name in wanted:
-        if name == "pairs":
-            print("The pairs rule is not built yet (--strategy pairs).")
-    wanted = [name for name in wanted if name != "pairs"]
     chosen = runner.library(loaded, first, last)
     if not chosen.books:
         print(f"No book to form between {first} and {last}: the history is too short.")
@@ -94,12 +91,11 @@ def main(argv: list[str] | None = None) -> int:
     setting = {"n": args.top, "threshold": args.threshold, "execution": args.execution, "cost_bps": args.cost_bps}
     runs = []  # (strategy, its results: the inverse strategy's three rules, or one)
     for name in wanted:
-        if name == "delayed":
-            runs.append((name, [runner.run(chosen, "delayed", **setting)]))
-        elif args.rule == "all":
+        if name == "inverse" and args.rule == "all":
             runs.append((name, list(runner.rules(chosen, **setting).values())))
         else:
-            runs.append((name, [runner.run(chosen, "inverse", rule=args.rule, **setting)]))
+            rule = strategies.HEADLINE_RULE if args.rule == "all" else args.rule
+            runs.append((name, [runner.run(chosen, name, rule=rule, **setting)]))
     for _, results in runs:
         for result in results:
             print()
@@ -118,7 +114,7 @@ def _problems(args) -> list[str]:
     problems = []
     if args.top < 1:
         problems.append("--top must be at least 1")
-    if args.threshold < 0:
+    if args.threshold is not None and args.threshold < 0:
         problems.append("--threshold cannot be negative")
     if args.cost_bps < 0:
         problems.append("--cost-bps cannot be negative")

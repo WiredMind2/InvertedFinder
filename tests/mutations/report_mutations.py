@@ -30,12 +30,12 @@ BREAKS = {
         "rows = [_row(label, measures.loc[hedge, period], False) for hedge, label in ROWS if hedge in result.daily]",
     ),
     "the inverse summary shown for the delayed strategy": (
-        'lines.extend(_delayed_summary(result) if result.strategy == "delayed" else _inverse_summary(result))',
-        "lines.extend(_inverse_summary(result))",
+        'summary = {"delayed": _delayed_summary, "inverse": _inverse_summary, "pairs": _pairs_summary}[result.strategy]',
+        'summary = {"delayed": _inverse_summary, "inverse": _inverse_summary, "pairs": _pairs_summary}[result.strategy]',
     ),
     "the delayed summary shown for the inverse strategy": (
-        'lines.extend(_delayed_summary(result) if result.strategy == "delayed" else _inverse_summary(result))',
-        "lines.extend(_delayed_summary(result))",
+        'summary = {"delayed": _delayed_summary, "inverse": _inverse_summary, "pairs": _pairs_summary}[result.strategy]',
+        'summary = {"delayed": _delayed_summary, "inverse": _delayed_summary, "pairs": _pairs_summary}[result.strategy]',
     ),
     "the headline's note under every rule": (
         "lines.append(HEADLINE_NOTE if rule == strategies.HEADLINE_RULE else REPORTED_NOTE)",

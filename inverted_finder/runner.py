@@ -77,31 +77,36 @@ def run(
     chosen: Library,
     strategy: str,
     n: int = 25,
-    threshold: float = 1.0,
+    threshold: float | None = None,
     execution: str = "open",
     cost_bps: float = backtest.COST_BPS,
     hedges=backtest.HEDGES,
     picks: list[pd.DataFrame] | None = None,
     rule: str = strategies.HEADLINE_RULE,
 ) -> Result:
-    """One strategy at one setting over a library. `picks` replaces the
-    strongest pairs book by book (the random books of the protocol); `rule`
-    is the inverse strategy's direction rule."""
+    """One strategy at one setting over a library. `threshold` is the signal
+    threshold, the entry for the pairs rule, and each strategy's own unless
+    given; `picks` replaces the strongest pairs book by book (the random
+    books of the protocol); `rule` is the inverse strategy's direction rule."""
     if strategy not in strategies.STRATEGIES:
         raise ValueError(f"unknown strategy: {strategy}")
-    if strategy != "delayed" and strategy != "inverse":
-        raise NotImplementedError(f"{strategy}: not built yet")
+    threshold = strategies.ENTRY[strategy] if threshold is None else threshold
+    if threshold < 0:
+        raise ValueError("the threshold cannot be below zero")
     if execution not in backtest.EXECUTIONS:
         raise ValueError(f"unknown execution: {execution}")
     if rule not in strategies.RULES:
         raise ValueError(f"unknown rule: {rule}")
     selected = chosen.picks(strategy, n) if picks is None else picks
-    held = [
-        strategies.inverse(book, month, pairs, threshold, rule) if strategy == "inverse"
-        else strategies.delayed(book, month, pairs, threshold)
-        for book, month, pairs in zip(chosen.books, chosen.months, selected)
-    ]
-    plans = [backtest.one_day(each.rows, execution) for each in held]
+    if strategy == "pairs":
+        held, plans = strategies.pairs_books(chosen.books, chosen.months, selected, threshold, execution)
+    else:
+        held = [
+            strategies.inverse(book, month, pairs, threshold, rule) if strategy == "inverse"
+            else strategies.delayed(book, month, pairs, threshold)
+            for book, month, pairs in zip(chosen.books, chosen.months, selected)
+        ]
+        plans = [backtest.one_day(each.rows, execution) for each in held]
     tables = [each.pairs.assign(formed_on=book.formed_on) for each, book in zip(held, chosen.books) if len(each.pairs)]
     columns = [*strategies.PAIR_COLUMNS, *strategies.EXTRAS[strategy], "formed_on"]
     table = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=columns)

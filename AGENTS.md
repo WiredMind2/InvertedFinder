@@ -115,6 +115,17 @@ statistics over a lookback window, and print the table / write a CSV.
   typical book offered 8.5 negative pairs, so 15% of the pairs selected over
   2010-2026 were positive, and the report prints that share by year. A result
   never changes the headline: "negative pairs only" is an exploratory variant.
+- The pairs rule (`strategies.pairs_rule`, run by `strategies.pairs_books`
+  over consecutive books) is a state machine, not a row a decision. Every
+  close is read once: a book reads from its formation close to the close
+  before its last session and hands on what it holds (`Held.carried`), and
+  the next book reads that close as its own. A holding is one interval a
+  pair in its plan (`pairs_plan`), never one a session: the engine pays a
+  day a position slept into on what the night made it worth, and only sees
+  that inside one interval. Its readings are in the protocol's last section,
+  fixed before its first return (2026-12-05). `strategies.ENTRY` holds each
+  strategy's own threshold (2 for the pairs rule); `--threshold` on the
+  command line overrides it for every strategy asked.
 - A figure quoted in a story comes from the report, its CSV files, or a probe
   cross-checked against one of them: a probe that counted position legs as
   pairs reported a position on 72% of the pair-sessions where the months
