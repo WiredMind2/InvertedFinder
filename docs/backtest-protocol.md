@@ -276,3 +276,27 @@ result.
   the three headline books printed every figure identically and their
   twelve files came out the same, the largest difference in any number
   being zero.
+
+## The readings of the verdict, fixed on 2026-12-05 before any band or overlay figure
+
+The three headline books had been measured, so their Sharpe under each
+hedge is known and negative. No random book had been run, and no overlay
+figure computed. "The verdict" above left room for more than one reading.
+These are the readings the code implements.
+
+- **The band a book is judged against** is formed over the book's own
+  period, with its own N, execution and cost. A run that asks for fewer
+  than 2,000 books a band says how many it used, and its verdict is a
+  reading of that many.
+- **Above** means strictly above, as a signal has to pass its threshold.
+- **SPY's Sharpe** in the second verdict is SPY's over the run's own
+  sessions on the same history: 0.76 over the whole period.
+- **The overlay** adds the excess return of the book's lower variant, the
+  one hedged with the instrument that gave it its lower Sharpe (SPY's when
+  the two are equal), session by session to SPY's total return. Its Sharpe
+  is above cash, its wealth is the compounded total return, and the halves
+  are the first and the second half of the overlay's sessions, the first
+  taking the whole part of half.
+- **The factor check** is reported under both hedges and judges nothing.
+- **A book without a Sharpe** under one hedge has no verdict: it fails the
+  guard.
