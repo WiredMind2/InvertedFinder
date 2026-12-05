@@ -62,6 +62,7 @@ def test_a_random_book_takes_pairs_in_a_random_order_each_stock_once():
     month_free = baselines.draw_pairs(RANKED, 3, 5, 0, "random")
     assert month_free["rank"].tolist() == [1, 2, 3]
     assert not baselines.draw_pairs(RANKED, 3, 5, 1, "random").equals(month_free)  # the month is in the seed too
+    assert not baselines.draw_pairs(RANKED, 3, 6, 0, "random").equals(month_free)  # and so is the draw's number
     whole = baselines.random_pairs(RANKED, 25, [4])  # it stops when the stocks are used up
     stocks = [*whole["first"], *whole["second"]]
     assert 0 < len(whole) <= 5 and len(set(stocks)) == 2 * len(whole)
@@ -87,6 +88,20 @@ def test_a_sector_matched_book_replaces_each_pair_with_one_of_the_same_two_secto
     six = RANKED.iloc[:6]  # six selected pairs of the same two sectors: three is the most that fit; the rest are left out
     wanted = baselines.sector_codes(six, SECTORS, numbers)[0]
     assert len(baselines.matched_pairs(RANKED, six, codes, wanted, [2])) == 3
+
+
+def test_a_stock_whose_sector_is_not_known_is_a_sector_of_its_own():
+    sectors = SECTORS.reindex([*SECTORS.index, "K"])  # K is a member whose sector is not known
+    ranked = pd.concat([RANKED, RANKED.iloc[[0, 9]].assign(second="K", lag=[14, 15])], ignore_index=True)  # (A, K), (H, K)
+    codes, numbers = baselines.sector_codes(ranked, sectors)
+    assert codes[13] == codes[14]  # "Tech and the unknown sector" is one pair of sectors
+    assert codes[13] != codes[0] and codes[13] != codes[12]  # neither "Tech and Health" nor "Tech and Tech"
+
+    selected = ranked.iloc[[13]]  # (A, K) selected: only a pair of "Tech and the unknown sector" stands in for it
+    wanted = baselines.sector_codes(selected, sectors, numbers)[0]
+
+    book = baselines.matched_pairs(ranked, selected, codes, wanted, [7])
+    assert len(book) == 1 and (book["first"].iloc[0], book["second"].iloc[0]) in {("A", "K"), ("H", "K")}
 
 
 def test_a_book_is_judged_on_its_lower_sharpe_and_a_band_on_its_98_3rd_percentile():

@@ -323,9 +323,9 @@ before any strategy return was computed. S&P 500 constituents, January 2010
 to November 2026 (203 monthly books), long/short and market-neutral, hedged
 with SPY and with the equal-weight universe of the month's eligible stocks.
 
-**None of the three beats the S&P 500 or improves a holding of it.** Under
-the protocol's rule, fixed in advance, the verdict on each is "no evidence
-that it adds value".
+**Over 2010 to November 2026, none of the three beat the S&P 500 or
+improved a holding of it.** Under the protocol's rule, fixed in advance,
+the verdict on each is "no evidence that it adds value".
 
 | Headline: 25 pairs, open execution, 10 bps | above cash | Sharpe | 95% interval | random books | sector-matched books |
 |---|---|---|---|---|---|
@@ -342,27 +342,35 @@ engine.
 - **Delayed pairs.** The link does not hold out of sample: a formation
   strength of 0.333 at the median against a next-month correlation of
   -0.007. The book turns over 124 times its capital a year and loses about
-  12% a year to that; even at zero cost it earns -0.9% a year. It does worse
-  than 93% of its random books and 95% of its sector-matched ones: the
-  strongest pairs were chosen no better than at random.
+  12% a year to that; even at zero cost it earns -0.9% a year unhedged
+  (hedged with the equal-weight universe, -0.5%, a cell that still pays
+  0.5% a year to hedge). It does worse than 93% of its random books and
+  95% of its sector-matched ones: the strongest pairs were chosen no better
+  than at random.
 - **Inverse pairs.** Nearly all of it is cost: 363 times its capital a year,
   36% a year at 10 bps, on a gross return near zero (-0.8% a year at zero
-  cost). The pairs do not stay inverse: -0.182 at the median in the
+  cost unhedged; hedged with SPY -2.7%, that cell still paying 0.7% a year
+  to hedge). The pairs do not stay inverse: -0.182 at the median in the
   formation window, -0.011 the next month. The book is above both its bands
   only because random inverse books did worse still (a lower Sharpe of about
   -8.1 at the median). Those books hold mostly pairs that move together and
   turn over less (309 and 335 times a year against 363), so that band is not
   a like-for-like comparison.
-- **The pairs rule.** A small gain before costs, +1.8% a year, that a 10 bps
-  cost more than eats: the break-even is +8.7 bps. At zero cost it would
-  earn +1.5% a year, Sharpe 0.52 [0.05, 1.00]. It is inside its bands (ahead
-  of 60% of the random books and 85% of the sector-matched ones, short of
-  the 98.3rd percentile): choosing the most correlated pairs did not set it
-  apart from chance.
+- **The pairs rule.** A small gain before costs, +1.8% a year unhedged,
+  that a 10 bps cost more than eats: the break-even is +8.7 bps unhedged
+  and +7.1 bps on the weaker hedge. At zero cost it would earn +1.2% a year
+  on the weaker hedge, Sharpe 0.45 [-0.03, 0.93] (unhedged +1.5%, 0.52
+  [0.05, 1.00]). It is inside its bands (ahead of 60% of the random books
+  and 85% of the sector-matched ones, short of the 98.3rd percentile):
+  choosing the most correlated pairs did not set it apart from chance.
 
-The grid holds no verdict. Its best cells are the pairs rule at zero cost
-with entry at one sigma, Sharpe 0.69 on the weaker hedge; judged that way no
-cell of the grid reaches SPY's 0.76, and at 10 bps none is above zero.
+The grid holds no verdict. Its best cells are the pairs rule with 25 pairs,
+at zero cost, with entry at one sigma under the close execution: Sharpe 0.69
+on the weaker hedge. Judged that way no cell of the grid reaches SPY's 0.76,
+and at 10 bps none is above zero. A zero-cost cell pays nothing on its
+stocks' changes of position; the hedge's own 1 bp a unit stays, about 1 bp
+a year for the pairs rule and 27 to 163 bp a year for the two one-day
+strategies, whose hedge changes every session.
 
 ```
 python run_backtest.py --download                  # once: freeze the history under data/
@@ -381,8 +389,9 @@ long-side returns are flattered and spreads that never closed are missing;
 daily bars; no borrow availability, taxes or market impact beyond the fixed
 cost; a band is a null of random selection, not of a zero Sharpe; the delayed
 strategy holds one leg of each pair, so its returns are on half the gross
-exposure of the other two; there is no financing term on a net position.
-Over 16.9 years the standard error of a Sharpe is about 0.24, so "no
+exposure of the other two; there is no financing term on a net position; the
+sectors are those of the day the history was frozen, applied back through
+the years. Over 16.9 years the standard error of a Sharpe is about 0.24, so "no
 evidence of an edge" is not "no edge". The verdict covers this universe,
 these rules and this period. Nothing here is automated for live trading.
 

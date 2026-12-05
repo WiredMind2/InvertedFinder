@@ -192,6 +192,8 @@ def _problems(args) -> list[str]:
                 "--baselines judges the protocol's headline, 25 pairs, the open execution, 10 bps and each strategy's "
                 "own threshold: it cannot run with --top, --threshold, --execution or --cost-bps"
             )
+        if args.start is not None or args.end is not None:
+            problems.append("--baselines judges the protocol's verdict over its whole period: it cannot run with --start or --end")
     months = {}
     for name, value in (("--start", args.start), ("--end", args.end)):
         if value is not None:

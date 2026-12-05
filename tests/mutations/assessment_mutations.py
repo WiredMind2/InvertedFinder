@@ -244,6 +244,14 @@ PICK = {
         "seed = [SEED, draw, month]",
         "seed = [SEED, draw]",
     ),
+    "the draw's number left out of its seed": (
+        "seed = [SEED, draw, month]",
+        "seed = [SEED, month]",
+    ),
+    "a stock without a sector sorted with the others": (
+        'known = sectors.fillna("unknown")',
+        "known = sectors",
+    ),
     "a random book judged on its higher Sharpe": (
         ".min(axis=1)",
         ".max(axis=1)",
@@ -302,6 +310,7 @@ TABLE_TESTS = ("test_the_verdict_table_shows_each_book_against_spy_and_both_band
 PICK_TESTS = (
     "test_a_random_book_takes_pairs_in_a_random_order_each_stock_once",
     "test_a_sector_matched_book_replaces_each_pair_with_one_of_the_same_two_sectors",
+    "test_a_stock_whose_sector_is_not_known_is_a_sector_of_its_own",
     "test_a_book_is_judged_on_its_lower_sharpe_and_a_band_on_its_98_3rd_percentile",
 )
 RUN_TESTS = (

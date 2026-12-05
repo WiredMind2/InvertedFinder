@@ -308,6 +308,8 @@ def test_a_run_is_refused_for_a_setting_that_cannot_be_run(capsys):
         (["--baselines", "5", "--execution", "close"], "--baselines judges the protocol's headline"),
         (["--baselines", "5", "--threshold", "1"], "--baselines judges the protocol's headline"),  # 2 is the pairs rule's own
         (["--strategy", "inverse", "--baselines", "5", "--rule", "reversal"], "--baselines judges the inverse strategy's headline rule"),
+        (["--baselines", "5", "--start", "2015-01"], "--baselines judges the protocol's verdict over its whole period"),
+        (["--strategy", "pairs", "--baselines", "5", "--end", "2020-12"], "--baselines judges the protocol's verdict over its whole period"),
     ):
         assert run_backtest.main(argv) == 2
         assert message in capsys.readouterr().err

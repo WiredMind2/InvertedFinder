@@ -138,7 +138,9 @@ statistics over a lookback window, and print the table / write a CSV.
   draw, and the verdict row says how many). `assessment.judge` refuses a book
   that is not at its headline setting (`runner.headline`), and the command
   line refuses `--baselines` together with `--top`, `--threshold`,
-  `--execution`, `--cost-bps` or `--rule`. The grid (`runner.grid`) holds no
+  `--execution`, `--cost-bps`, `--rule`, `--start` or `--end`: the verdict is
+  for the protocol's books over their whole period. A stock without a sector
+  is a sector of its own in the sector-matched band. The grid (`runner.grid`) holds no
   verdict: the protocol's is for the headline only. A random book of the
   inverse strategy draws from the whole table, mostly pairs that move
   together, so its band is not like for like: the verdict table prints each
@@ -182,6 +184,16 @@ statistics over a lookback window, and print the table / write a CSV.
   result measured before a fix is measured again after it or says which of
   its figures moved: the pairs rule's 2020 read +8.8% before the fix of its
   plan and +8.2% after.
+- A figure is quoted under the convention the text has fixed, and every
+  term of a seed and every comparison has its own break in the harness: the
+  README quoted the pairs rule's zero-cost cell unhedged (Sharpe 0.52 [0.05,
+  1.00]) beneath a table on the weaker hedge, where that cell reads 0.45
+  [-0.03, 0.93]; a seed `[SEED, draw, month]` had a break for the month and
+  none for the draw; `== way` had none for the comparison (2026-12-05, found
+  by a second review, not by the checker above). And a figure read from one
+  row is not read from the file: "the hedge costs 1.3 bp a year in a
+  zero-cost cell" held for the pairs rule's rows and not for the one-day
+  strategies', at 27 to 163.
 - Yahoo: daily bars via yfinance with `auto_adjust=True`, so `Close` is
   split/dividend-adjusted. yfinance logs per-symbol failures instead of
   raising them: a symbol Yahoo does not know comes back as an all-NaN or

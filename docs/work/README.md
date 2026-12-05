@@ -29,9 +29,10 @@ result, writes a CSV and leaves the files a local web page can browse.
 
 The backtests (US-011 to US-017) follow [docs/backtest-protocol.md](../backtest-protocol.md),
 which was committed before any strategy return was computed and holds the
-rule the results are judged by. The verdict, on 2026-12-05: none of the three
-strategies beats the S&P 500 or improves a holding of it; the protocol's
-words are "no evidence that it adds value". The figures and the limits are in
+rule the results are judged by. The verdict, on 2026-12-05: over 2010 to
+November 2026 none of the three strategies beat the S&P 500 or improved a
+holding of it; the protocol's words are "no evidence that it adds value".
+The figures and the limits are in
 the README's "Backtests" section and in US-017.
 
 ## Epics / icebox

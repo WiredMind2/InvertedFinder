@@ -110,6 +110,10 @@ PLAN = {
         "            if going.get((first, second)) == way:",
         "            if held.rows[0, place[first]] == way:",
     ),
+    "open: a pair that goes on the other way taken for going on": (
+        "            if going.get((first, second)) == way:",
+        "            if going.get((first, second)):",
+    ),
     "open: a position that goes on starting at the open, its night lost": (
         "            start = (0, backtest.CLOSE) if t == 0 and kept[first] != 0.0 else (t + 1, backtest.OPEN)",
         "            start = (t + 1, backtest.OPEN)",
@@ -189,6 +193,7 @@ RULE_TESTS = (  # the cases built by hand: they pin every line above in well und
     "test_the_next_book_reads_the_last_close_and_can_close_the_position_there",
     "test_a_stock_the_next_book_cannot_trade_is_closed_where_that_book_starts",
     "test_a_stock_of_a_carried_pair_that_is_in_a_new_pair_keeps_its_night_and_the_new_pair_starts_at_the_open",
+    "test_a_carried_pair_that_the_next_book_reverses_earns_its_last_night_the_old_way_and_is_turned_over",
 )
 REPORT_TESTS = (
     "test_the_pairs_report_says_how_it_enters_and_what_the_rule_did",

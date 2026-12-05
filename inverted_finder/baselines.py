@@ -49,8 +49,10 @@ def _taken(ranked: pd.DataFrame, picked: list[int]) -> pd.DataFrame:
 
 def sector_codes(ranked: pd.DataFrame, sectors, numbers: dict | None = None) -> tuple[np.ndarray, dict]:
     """A number for every ranked pair, the same for every pair of the same
-    two sectors in either order; and the table that gives the numbers."""
-    keys = [tuple(sorted((sectors[first], sectors[second]))) for first, second in zip(ranked["first"], ranked["second"])]
+    two sectors in either order; and the table that gives the numbers. A
+    stock whose sector is not known is a sector of its own."""
+    known = sectors.fillna("unknown")
+    keys = [tuple(sorted((known[first], known[second]))) for first, second in zip(ranked["first"], ranked["second"])]
     if numbers is None:
         numbers = {key: number for number, key in enumerate(sorted(set(keys)))}
     return np.array([numbers[key] for key in keys], dtype=int), numbers

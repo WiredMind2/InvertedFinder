@@ -285,6 +285,32 @@ def test_a_stock_of_a_carried_pair_that_is_in_a_new_pair_keeps_its_night_and_the
         assert [t for t, cost in enumerate(daily["cost"]) if cost > 0.0] == [1, 4, 5]
 
 
+def test_a_carried_pair_that_the_next_book_reverses_earns_its_last_night_the_old_way_and_is_turned_over():
+    # Book 1 is long A and short B from d_1 and holds the pair at its last close, A at 99.5: low against its own window,
+    # high against the next book's, whose window is mostly book 1's month at 95. That book reads the close as its own,
+    # closes the long and goes short the pair there. The old position earns its last night the old way and is turned
+    # over at the first open, four units; the short then holds to the end of the data.
+    closes, opens = _frames([95.97, *([95.0] * 121), 99.5, 99.0, 99.0], [100.0] * 125)
+    opens.iloc[250, opens.columns.get_loc("A")] = 99.5 * 1.003  # at the open of e_1, A gaps up 0.3% and B 0.2%
+    opens.iloc[250, opens.columns.get_loc("B")] = 100.0 * 1.002
+    formed = [closes.index[126], closes.index[249]]  # the second book is formed at the close of d_123
+    pieces = _pieces(closes, opens)  # d_1..d_123 are sessions 1 to 123, e_1 and e_2 the sessions 124 and 125
+    night, day, whole = pieces
+
+    daily, held = _run(closes, opens, formed, [_pair(), _pair()], "open", cost_bps=10.0)
+
+    assert held[0].carried == {("A", "B"): 1.0} and held[1].carried == {("A", "B"): -1.0}
+    assert held[1].rows.tolist() == [[-1.0, 1.0]] * 2
+    assert held[1].pairs[["entries", "exits", "at_end"]].iloc[0].tolist() == [0, 0, "open"]
+    assert night[123][0] - night[123][1] == pytest.approx(0.001)  # the night built above, earned by the old way of the pair
+    assert daily["overnight"].iloc[123] == pytest.approx(night[123][0] - night[123][1])
+    turned = -(day[123][0] - day[123][1]) - (whole[124][0] - whole[124][1])  # short from the open of e_1 to the last close
+    assert daily["gross"].sum() == pytest.approx(_pair_return(pieces, 2, 124, "open") + turned)
+    assert daily["turnover"].iloc[123] == pytest.approx(4.0) and daily["cost"].iloc[123] == pytest.approx(0.004)
+    assert [t for t, cost in enumerate(daily["cost"]) if cost > 0.0] == [1, 123, 124]  # in at d_2, turned over, out at the end
+    assert daily["cost"].sum() == pytest.approx(0.008)
+
+
 def _own(seed: int, length: int) -> np.ndarray:
     """A stock's own move that dies out: its effect on the price is stationary; its daily changes are returned."""
     level, shock = np.zeros(length), gbm_returns(seed, length, vol=0.004)

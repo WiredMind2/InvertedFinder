@@ -351,3 +351,30 @@ labelled with it.
   are on half their gross exposure. A position earns its whole return while
   cash is earned on the whole capital: there is no financing term on a net
   position, a bias of the net exposure times the cash rate.
+
+## Stated on 2026-12-05, after the run that is reported
+
+A second review of the code, made after the run whose figures are reported,
+found four points that the text above leaves unsaid. None of them changes a
+rule, a figure or a verdict: each says what the code did in that run, and is
+recorded here so that no later reading has to be guessed at.
+
+- **The sectors are those of the download date.** The manifest holds each
+  member's sector as it was on the day the history was frozen, and the
+  sector-matched books and the factor check apply it to every year of the
+  history. Only membership is point in time, through the joining date. A
+  stock reclassified since 2010 is matched and regressed under its sector
+  of 2026.
+- **A stock without a sector** is a sector of its own in the sector-matched
+  band. The code used to stop with an error on one; it no longer does. No
+  member of the frozen history lacks a sector, so no band of the run
+  reported is other than it would have been.
+- **A zero-cost cell** of the grid pays nothing on a stock's change of
+  position. The hedge's own 1 bp a unit stays: about 1 bp a year on the
+  pairs rule's hedged cells, 27 to 142 bp a year on the delayed strategy's
+  and 30 to 163 bp a year on the inverse strategy's, whose hedge changes
+  every session. A hedged figure of those two at "zero cost" is net of it.
+- **The verdict is for the protocol's whole period.** `--baselines` now
+  refuses `--start` and `--end`, as it refuses `--top`, `--threshold`,
+  `--execution` and `--cost-bps`: a verdict on part of the period is not
+  the protocol's.
