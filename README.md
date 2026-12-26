@@ -315,6 +315,59 @@ Prior window for stab: 2025-12-03 to 2026-06-04 (126 daily returns)
   before it is believed. The lag is chosen in the ranking window, so the prior
   window is the only untouched check.
 
+## Results
+
+Re-measured on 2026-12-25 (Windows 11, Python 3.12.10, pandas 3.1.2,
+yfinance 1.9.0).
+
+**Tests.** `python -m pytest --cov=inverted_finder --cov-report=term` gives
+293 passed in 83 s and 98% line coverage (2,118 statements, 51 not covered).
+`python run_scan.py --top 5` ran end to end against live Yahoo data (503 of
+503 tickers, 18 s).
+
+**Out-of-sample result.** The backtest is a walk-forward: each month-end the
+pairs are ranked on the 126 daily returns ending that day, and traded the next
+month only, 203 books, trading from 2010-01-04 to 2026-11-30 (first ranking
+window ends 2009-12-31, last 2026-10-30). There is no single train/test date:
+every month is out of sample for its own ranking. On the frozen history
+`backtest_history_2026-12-04` (25 pairs, open execution, 10 bps, the weaker
+hedge of each strategy), `python run_backtest.py` printed:
+
+| Strategy | above cash a year | Sharpe | 95% interval |
+|---|---|---|---|
+| Delayed pairs | -12.1% | -5.40 | [-5.89, -4.91] |
+| Inverse pairs | -32.3% | -6.68 | [-7.18, -6.18] |
+| The pairs rule | -0.5% | -0.18 | [-0.66, 0.29] |
+| SPY, same sessions | +12.2% | 0.76 | [0.28, 1.24] |
+
+Persistence of the correlation, the quantity the scans rank on, over the 203
+books:
+
+- Delayed pairs: 4,905 pairs, formation strength median 0.333, correlation
+  the next month median -0.007; above 0.2 for 19% of the pairs, below -0.2
+  for 21%.
+- Inverse pairs: 5,075 pairs, formation correlation median -0.182, next month
+  median -0.011; 48% stayed negative.
+
+So the strongest pairs of one window carry no correlation into the next
+month, and none of the three strategies beats SPY. These are the same
+figures as the Backtests section; this run reproduces them to the digit. The
+random-book bands of that section come from `--baselines 2000` (about 90
+minutes) and were not re-run.
+
+**Multiple testing and look-ahead.** Each month ranks about 125,000 pairs
+and keeps the strongest 25, so the formation figures are inflated by
+selection; that is why the persistence is measured on the following month and
+not on the ranking window. The rankings use only data up to the ranking date
+and a stock counts only after it joined the index. What remains: the
+universe is today's S&P 500 (survivors only, which flatters long positions)
+and sectors are those of the freeze date.
+
+Reproduce: `python run_backtest.py --download` freezes a new history (Yahoo
+revises adjusted prices, so a new freeze moves the figures slightly; the
+history behind the table above is in `data/`, which git ignores), then
+`python run_backtest.py`.
+
 ## Backtests
 
 Three monthly strategies built from the scans were backtested along
@@ -399,6 +452,7 @@ these rules and this period. Nothing here is automated for live trading.
 
 ```
 .venv\Scripts\python -m pytest
+.venv\Scripts\python -m pytest --cov=inverted_finder --cov-report=term   # with coverage
 ```
 
 All tests run offline: a fixture blocks Python sockets and replaces

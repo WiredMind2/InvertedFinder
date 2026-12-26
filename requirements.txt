@@ -5,3 +5,4 @@ yfinance>=1.8.0
 lxml>=6.2.1
 requests>=2.34.2
 pytest>=9.2.0
+pytest-cov>=7.1.0
